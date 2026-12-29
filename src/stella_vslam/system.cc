@@ -22,6 +22,7 @@
 #endif // USE_ARUCO_NANO
 #include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/match/stereo.h"
+#include "stella_vslam/feature/clidd_extractor.h"
 #include "stella_vslam/feature/orb_extractor.h"
 #include "stella_vslam/io/trajectory_io.h"
 #include "stella_vslam/io/map_database_io_factory.h"
@@ -103,15 +104,24 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
 
     const auto min_size = preprocessing_params["min_size"].as<unsigned int>(800);
 
-    // LiftFeat parameters (optional, ignored if not LIFTFEAT)
-    feature::liftfeat_params lf_params;
-    if (desc_type == feature::descriptor_type::LIFTFEAT) {
-        lf_params = feature::liftfeat_params::from_yaml(preprocessing_params);
+    if (desc_type == feature::descriptor_type::CLIDD) {
+        const auto cl_params = feature::clidd_params::from_yaml(preprocessing_params);
+        extractor_left_ = new feature::clidd_extractor(orb_params_, mask_rectangles, cl_params);
+        if (camera_->setup_type_ == camera::setup_type_t::Stereo) {
+            extractor_right_ = new feature::clidd_extractor(orb_params_, mask_rectangles, cl_params);
+        }
     }
+    else {
+        // LiftFeat parameters (optional, ignored if not LIFTFEAT)
+        feature::liftfeat_params lf_params;
+        if (desc_type == feature::descriptor_type::LIFTFEAT) {
+            lf_params = feature::liftfeat_params::from_yaml(preprocessing_params);
+        }
 
-    extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
-    if (camera_->setup_type_ == camera::setup_type_t::Stereo) {
-        extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
+        extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
+        if (camera_->setup_type_ == camera::setup_type_t::Stereo) {
+            extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
+        }
     }
 
     num_grid_cols_ = preprocessing_params["num_grid_cols"].as<unsigned int>(64);
@@ -397,14 +407,19 @@ data::frame system::create_monocular_frame(const cv::Mat& img, const double time
     if (!camera_->is_valid_shape(img)) {
         spdlog::warn("preprocess: Input image size is invalid");
     }
-    cv::Mat img_gray = img;
-    util::convert_to_grayscale(img_gray, camera_->color_order_);
-
     data::frame_observation frm_obs;
+    const bool use_rgb = extractor_left_->prefers_rgb();
+    cv::Mat img_for_extract = img;
+    if (use_rgb) {
+        util::convert_to_rgb(img_for_extract, camera_->color_order_);
+    }
+    else {
+        util::convert_to_grayscale(img_for_extract, camera_->color_order_);
+    }
 
-    // Extract ORB feature
+    // Extract feature
     keypts_.clear();
-    extractor_left_->extract(img_gray, mask, keypts_, frm_obs.descriptors_);
+    extractor_left_->extract(img_for_extract, mask, keypts_, frm_obs.descriptors_);
     if (keypts_.empty()) {
         spdlog::warn("preprocess: cannot extract any keypoints");
     }
@@ -424,6 +439,10 @@ data::frame system::create_monocular_frame(const cv::Mat& img, const double time
     // Detect marker
     std::unordered_map<unsigned int, data::marker2d> markers_2d;
     if (marker_detector_) {
+        cv::Mat img_gray = use_rgb ? img : img_for_extract;
+        if (use_rgb) {
+            util::convert_to_grayscale(img_gray, camera_->color_order_);
+        }
         marker_detector_->detect(img_gray, markers_2d);
     }
 
@@ -438,6 +457,7 @@ data::frame system::create_stereo_frame(const cv::Mat& left_img, const cv::Mat& 
     if (!camera_->is_valid_shape(right_img)) {
         spdlog::warn("preprocess: Input image size is invalid");
     }
+    // Keep grayscale even for extractors preferring RGB because match::stereo requires 1-channel image_pyramid_
     cv::Mat img_gray = left_img;
     cv::Mat right_img_gray = right_img;
     util::convert_to_grayscale(img_gray, camera_->color_order_);
@@ -499,16 +519,22 @@ data::frame system::create_RGBD_frame(const cv::Mat& rgb_img, const cv::Mat& dep
     if (!camera_->is_valid_shape(depthmap)) {
         spdlog::warn("preprocess: Input image size is invalid");
     }
-    cv::Mat img_gray = rgb_img;
+    const bool use_rgb = extractor_left_->prefers_rgb();
+    cv::Mat img_for_extract = rgb_img;
     cv::Mat img_depth = depthmap;
-    util::convert_to_grayscale(img_gray, camera_->color_order_);
+    if (use_rgb) {
+        util::convert_to_rgb(img_for_extract, camera_->color_order_);
+    }
+    else {
+        util::convert_to_grayscale(img_for_extract, camera_->color_order_);
+    }
     util::convert_to_true_depth(img_depth, depthmap_factor_);
 
     data::frame_observation frm_obs;
 
-    // Extract ORB feature
+    // Extract feature
     keypts_.clear();
-    extractor_left_->extract(img_gray, mask, keypts_, frm_obs.descriptors_);
+    extractor_left_->extract(img_for_extract, mask, keypts_, frm_obs.descriptors_);
     if (keypts_.empty()) {
         spdlog::warn("preprocess: cannot extract any keypoints");
     }
@@ -550,6 +576,10 @@ data::frame system::create_RGBD_frame(const cv::Mat& rgb_img, const cv::Mat& dep
     // Detect marker
     std::unordered_map<unsigned int, data::marker2d> markers_2d;
     if (marker_detector_) {
+        cv::Mat img_gray = use_rgb ? rgb_img : img_for_extract;
+        if (use_rgb) {
+            util::convert_to_grayscale(img_gray, camera_->color_order_);
+        }
         marker_detector_->detect(img_gray, markers_2d);
     }
 

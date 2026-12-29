@@ -16,7 +16,8 @@ namespace feature {
 enum class descriptor_type {
     ORB,
     HASH_SIFT,
-    LIFTFEAT
+    LIFTFEAT,
+    CLIDD
 };
 
 inline descriptor_type descriptor_type_from_string(const std::string& desc_type_str) {
@@ -28,6 +29,9 @@ inline descriptor_type descriptor_type_from_string(const std::string& desc_type_
     }
     else if (desc_type_str == "LIFTFEAT" || desc_type_str == "LiftFeat") {
         return descriptor_type::LIFTFEAT;
+    }
+    else if (desc_type_str == "CLIDD" || desc_type_str == "clidd") {
+        return descriptor_type::CLIDD;
     }
     else {
         throw std::runtime_error("Invalid descriptor_type");
@@ -43,6 +47,9 @@ inline std::string descriptor_type_to_string(descriptor_type desc_type) {
     }
     else if (desc_type == descriptor_type::LIFTFEAT) {
         return "LIFTFEAT";
+    }
+    else if (desc_type == descriptor_type::CLIDD) {
+        return "CLIDD";
     }
     else {
         throw std::runtime_error("Invalid descriptor_type");

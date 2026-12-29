@@ -38,6 +38,34 @@ void convert_to_grayscale(cv::Mat& img, const camera::color_order_t in_color_ord
     }
 }
 
+void convert_to_rgb(cv::Mat& img, const camera::color_order_t in_color_order) {
+    if (img.empty()) {
+        return;
+    }
+    if (img.channels() == 1) {
+        cv::Mat dst;
+        cv::cvtColor(img, dst, cv::COLOR_GRAY2RGB);
+        img = dst;
+    }
+    else if (img.channels() == 3) {
+        if (in_color_order == camera::color_order_t::BGR) {
+            cv::Mat dst;
+            cv::cvtColor(img, dst, cv::COLOR_BGR2RGB);
+            img = dst;
+        }
+    }
+    else if (img.channels() == 4) {
+        cv::Mat dst;
+        if (in_color_order == camera::color_order_t::BGR) {
+            cv::cvtColor(img, dst, cv::COLOR_BGRA2RGB);
+        }
+        else {
+            cv::cvtColor(img, dst, cv::COLOR_RGBA2RGB);
+        }
+        img = dst;
+    }
+}
+
 void convert_to_true_depth(cv::Mat& img, const double depthmap_factor) {
     img.convertTo(img, CV_32F, 1.0 / depthmap_factor);
 }
