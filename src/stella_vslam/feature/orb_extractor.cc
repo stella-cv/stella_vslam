@@ -13,12 +13,48 @@
 namespace stella_vslam {
 namespace feature {
 
+liftfeat_params liftfeat_params::from_yaml(const YAML::Node& preprocessing_yaml) {
+    liftfeat_params params;
+    params.model_path_ = "liftfeat_core.onnx";
+    if (!preprocessing_yaml || !preprocessing_yaml.IsMap()) {
+        return params;
+    }
+
+    params.model_path_ = preprocessing_yaml["onnx_model_path"].as<std::string>("liftfeat_core.onnx");
+    params.nms_radius_ = preprocessing_yaml["liftfeat_nms_radius"].as<int>(0);
+    if (params.nms_radius_ < 0) {
+        spdlog::warn("Preprocessing: invalid liftfeat_nms_radius ({}), falling back to 0", params.nms_radius_);
+        params.nms_radius_ = 0;
+    }
+    params.conf_thresh_ = preprocessing_yaml["liftfeat_conf_thresh"].as<float>(0.015f);
+    if (!std::isfinite(params.conf_thresh_) || params.conf_thresh_ < 0.0f) {
+        spdlog::warn("Preprocessing: invalid liftfeat_conf_thresh ({}), falling back to 0.015", params.conf_thresh_);
+        params.conf_thresh_ = 0.015f;
+    }
+    params.max_keypoints_ = preprocessing_yaml["liftfeat_max_keypoints"].as<int>(4096);
+    if (params.max_keypoints_ < 1) {
+        spdlog::warn("Preprocessing: invalid liftfeat_max_keypoints ({}), falling back to 4096", params.max_keypoints_);
+        params.max_keypoints_ = 4096;
+    }
+    params.allocate_by_level_ = preprocessing_yaml["liftfeat_allocate_by_level"].as<bool>(false);
+    return params;
+}
+
 orb_extractor::orb_extractor(const orb_params* orb_params,
                              const unsigned int min_area,
                              const descriptor_type desc_type,
                              const std::vector<std::vector<float>>& mask_rects,
                              const std::string& onnx_model_path)
-    : orb_params_(orb_params), mask_rects_(mask_rects), min_area_sqrt_(std::sqrt(min_area)), desc_type_(desc_type) {
+    : orb_extractor(orb_params, min_area, desc_type, mask_rects,
+                    liftfeat_params{onnx_model_path, 0, 0.015f, 4096, false}) {}
+
+orb_extractor::orb_extractor(const orb_params* orb_params,
+                             const unsigned int min_area,
+                             const descriptor_type desc_type,
+                             const std::vector<std::vector<float>>& mask_rects,
+                             const liftfeat_params& liftfeat_params)
+    : orb_params_(orb_params), mask_rects_(mask_rects), min_area_sqrt_(std::sqrt(min_area)), desc_type_(desc_type),
+      liftfeat_params_(liftfeat_params) {
     // resize buffers according to the number of levels
     image_pyramid_.resize(orb_params_->num_levels_);
 #ifdef USE_CUDA_EFFICIENT_DESCRIPTORS
@@ -26,13 +62,16 @@ orb_extractor::orb_extractor(const orb_params* orb_params,
 #endif
 #ifdef ONNXRUNTIME_ENABLED
     if (desc_type_ == descriptor_type::LIFTFEAT) {
-        if (onnx_model_path.empty()) {
+        if (liftfeat_params_.model_path_.empty()) {
             spdlog::warn("LiftFeat is selected but onnx_model_path is empty.");
         }
         else {
-            onnx_model_path_ = onnx_model_path;
             try {
-                liftfeat_extractor_ = std::make_unique<liftfeat_extractor>(onnx_model_path_, 0.015f, 4096);
+                liftfeat_extractor_ = std::make_unique<liftfeat_extractor>(
+                    liftfeat_params_.model_path_,
+                    liftfeat_params_.conf_thresh_,
+                    liftfeat_params_.max_keypoints_,
+                    liftfeat_params_.nms_radius_);
             }
             catch (const std::exception& e) {
                 spdlog::warn("Failed to initialize LiftFeat extractor: {}", e.what());
@@ -382,6 +421,47 @@ void orb_extractor::extract_binary_descriptor(const cv::Mat& image, const cv::Ma
     }
 }
 
+std::vector<int> orb_extractor::compute_liftfeat_level_quotas(const orb_params* orb_params,
+                                                              const int max_keypoints,
+                                                              const bool allocate_by_level) {
+    const unsigned int num_levels = orb_params->num_levels_;
+    const int total_max = std::max(0, max_keypoints);
+    if (!allocate_by_level) {
+        return std::vector<int>(num_levels, total_max);
+    }
+
+    std::vector<double> weights(num_levels, 0.0);
+    double sum_weights = 0.0;
+    for (unsigned int level = 0; level < num_levels; ++level) {
+        const double s = static_cast<double>(orb_params->scale_factors_.at(level));
+        weights[level] = 1.0 / (s * s);
+        sum_weights += weights[level];
+    }
+
+    std::vector<int> quotas(num_levels, 0);
+    long long allocated = 0;
+    for (unsigned int level = 0; level < num_levels; ++level) {
+        quotas[level] = static_cast<int>(std::floor(static_cast<double>(total_max) * weights[level] / sum_weights));
+        allocated += quotas[level];
+    }
+
+    if (allocated > total_max) {
+        long long excess = allocated - total_max;
+        for (unsigned int level = 0; level < num_levels && excess > 0; ++level) {
+            const int dec = static_cast<int>(std::min<long long>(quotas[level], excess));
+            quotas[level] -= dec;
+            excess -= dec;
+        }
+        allocated = total_max;
+    }
+
+    const int remainder = static_cast<int>(total_max - allocated);
+    if (remainder > 0 && num_levels > 0) {
+        quotas[0] += remainder;
+    }
+    return quotas;
+}
+
 #ifdef ONNXRUNTIME_ENABLED
 void orb_extractor::extract_liftfeat(const cv::Mat& image, const cv::Mat& image_mask,
                                      std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) {
@@ -392,14 +472,19 @@ void orb_extractor::extract_liftfeat(const cv::Mat& image, const cv::Mat& image_
         return;
     }
 
+    const auto level_quotas = compute_liftfeat_level_quotas(
+        orb_params_, liftfeat_params_.max_keypoints_, liftfeat_params_.allocate_by_level_);
     std::vector<std::vector<cv::KeyPoint>> lift_keypts(orb_params_->num_levels_);
     std::vector<cv::Mat> all_descs;
     all_descs.reserve(orb_params_->num_levels_);
 
     for (unsigned int level = 0; level < orb_params_->num_levels_; ++level) {
+        if (level_quotas.at(level) <= 0) {
+            continue;
+        }
         // image_pyramid_.at(level) is already scaled by 1 / scale_factors_.at(level) in compute_image_pyramid()
         cv::Mat descs_at_level;
-        liftfeat_extractor_->extract(image_pyramid_.at(level), image_mask, lift_keypts[level], descs_at_level);
+        liftfeat_extractor_->extract(image_pyramid_.at(level), image_mask, lift_keypts[level], descs_at_level, level_quotas.at(level));
         if (!lift_keypts[level].empty() && !descs_at_level.empty()) {
             all_descs.push_back(std::move(descs_at_level));
         }

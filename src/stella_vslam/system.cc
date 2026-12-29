@@ -101,15 +101,15 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
 
     const auto min_size = preprocessing_params["min_size"].as<unsigned int>(800);
 
-    // LiftFeat model path (optional, ignored if not LIFTFEAT)
-    std::string onnx_model_path;
+    // LiftFeat parameters (optional, ignored if not LIFTFEAT)
+    feature::liftfeat_params lf_params;
     if (desc_type == feature::descriptor_type::LIFTFEAT) {
-        onnx_model_path = preprocessing_params["onnx_model_path"].as<std::string>("liftfeat_core.onnx");
+        lf_params = feature::liftfeat_params::from_yaml(preprocessing_params);
     }
 
-    extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, onnx_model_path);
+    extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
     if (camera_->setup_type_ == camera::setup_type_t::Stereo) {
-        extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, onnx_model_path);
+        extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
     }
 
     num_grid_cols_ = preprocessing_params["num_grid_cols"].as<unsigned int>(64);

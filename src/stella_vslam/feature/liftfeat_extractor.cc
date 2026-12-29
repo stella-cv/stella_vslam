@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 
 #include <spdlog/spdlog.h>
@@ -13,9 +14,10 @@ namespace feature {
 
 liftfeat_extractor::liftfeat_extractor(const std::string& model_path,
                                        float conf_thresh,
-                                       int max_keypoints)
+                                       int max_keypoints,
+                                       int nms_radius)
     : memory_info_(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)),
-      conf_thresh_(conf_thresh), max_keypoints_(max_keypoints) {
+      conf_thresh_(conf_thresh), max_keypoints_(max_keypoints), nms_radius_(nms_radius) {
     // Initialize ONNX Runtime environment
     env_ = Ort::Env(ORT_LOGGING_LEVEL_WARNING, "LiftFeat");
     Ort::SessionOptions session_opts;
@@ -59,11 +61,14 @@ liftfeat_extractor::liftfeat_extractor(const std::string& model_path,
 int liftfeat_extractor::extract(const cv::_InputArray& in_image,
                                 const cv::_InputArray& in_image_mask,
                                 std::vector<cv::KeyPoint>& keypts,
-                                cv::Mat& descriptors) {
+                                cv::Mat& descriptors,
+                                int max_keypoints_override) {
     // Ignore mask (not used in LiftFeat)
     (void)in_image_mask;
 
-    if (in_image.empty()) {
+    const int effective_max_keypoints = (max_keypoints_override >= 0) ? max_keypoints_override : max_keypoints_;
+
+    if (in_image.empty() || effective_max_keypoints <= 0) {
         keypts.clear();
         descriptors.release();
         return 0;
@@ -158,7 +163,7 @@ int liftfeat_extractor::extract(const cv::_InputArray& in_image,
 
     // Decode outputs
     keypts.clear();
-    decode_outputs(score_map, desc_map, Hc, Wc, new_H, new_W, keypts, descriptors);
+    decode_outputs(score_map, desc_map, Hc, Wc, new_H, new_W, effective_max_keypoints, keypts, descriptors);
 
     // Scale coordinates back to original image size
     if (!keypts.empty()) {
@@ -181,6 +186,7 @@ void liftfeat_extractor::decode_outputs(const float* score_map,
                                         const float* desc_map,
                                         int Hc, int Wc,
                                         int H, int W,
+                                        int max_kpts,
                                         std::vector<cv::KeyPoint>& keypts,
                                         cv::Mat& descriptors) {
     // Softmax over 65 channels, drop background (last channel)
@@ -225,12 +231,30 @@ void liftfeat_extractor::decode_outputs(const float* score_map,
 
     std::vector<cv::KeyPoint> candidate_keypts;
 
-    for (int y = 0; y < H; ++y) {
-        for (int x = 0; x < W; ++x) {
-            const float val = heatmap_mat.at<float>(y, x);
-            if (val > conf_thresh_) {
-                cv::KeyPoint kp(static_cast<float>(x), static_cast<float>(y), 31.0f, 0.0f, static_cast<float>(val));
-                candidate_keypts.push_back(kp);
+    if (nms_radius_ > 0) {
+        const int ksize = 2 * nms_radius_ + 1;
+        cv::Mat dilated;
+        cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(ksize, ksize));
+        cv::dilate(heatmap_mat, dilated, kernel);
+        for (int y = 0; y < H; ++y) {
+            const float* row_ptr = heatmap_mat.ptr<float>(y);
+            const float* dil_ptr = dilated.ptr<float>(y);
+            for (int x = 0; x < W; ++x) {
+                const float val = row_ptr[x];
+                if (val > conf_thresh_ && val >= dil_ptr[x]) {
+                    candidate_keypts.emplace_back(static_cast<float>(x), static_cast<float>(y), 31.0f, 0.0f, val);
+                }
+            }
+        }
+    }
+    else {
+        for (int y = 0; y < H; ++y) {
+            const float* row_ptr = heatmap_mat.ptr<float>(y);
+            for (int x = 0; x < W; ++x) {
+                const float val = row_ptr[x];
+                if (val > conf_thresh_) {
+                    candidate_keypts.emplace_back(static_cast<float>(x), static_cast<float>(y), 31.0f, 0.0f, val);
+                }
             }
         }
     }
@@ -246,9 +270,44 @@ void liftfeat_extractor::decode_outputs(const float* score_map,
                   return a.response > b.response;
               });
 
-    const int num_keypts = std::min(static_cast<int>(candidate_keypts.size()), max_keypoints_);
-    keypts.resize(num_keypts);
-    std::copy(candidate_keypts.begin(), candidate_keypts.begin() + num_keypts, keypts.begin());
+    if (nms_radius_ > 0) {
+        // Greedy suppression in score-descending order: preserves 1 pixel per equal-valued plateau
+        // and enforces Chebyshev distance > nms_radius_ between retained keypoints.
+        std::vector<uint8_t> suppressed(static_cast<size_t>(H) * static_cast<size_t>(W), 0);
+        keypts.clear();
+        keypts.reserve(std::min(static_cast<int>(candidate_keypts.size()), max_kpts));
+        for (const auto& kp : candidate_keypts) {
+            const int cx = static_cast<int>(kp.pt.x);
+            const int cy = static_cast<int>(kp.pt.y);
+            if (suppressed[static_cast<size_t>(cy) * static_cast<size_t>(W) + static_cast<size_t>(cx)]) {
+                continue;
+            }
+            keypts.push_back(kp);
+            if (static_cast<int>(keypts.size()) >= max_kpts) {
+                break;
+            }
+            const int y0 = std::max(0, cy - nms_radius_);
+            const int y1 = std::min(H - 1, cy + nms_radius_);
+            const int x0 = std::max(0, cx - nms_radius_);
+            const int x1 = std::min(W - 1, cx + nms_radius_);
+            for (int ny = y0; ny <= y1; ++ny) {
+                for (int nx = x0; nx <= x1; ++nx) {
+                    suppressed[static_cast<size_t>(ny) * static_cast<size_t>(W) + static_cast<size_t>(nx)] = 1;
+                }
+            }
+        }
+    }
+    else {
+        const int num_keypts_sel = std::min(static_cast<int>(candidate_keypts.size()), max_kpts);
+        keypts.resize(num_keypts_sel);
+        std::copy(candidate_keypts.begin(), candidate_keypts.begin() + num_keypts_sel, keypts.begin());
+    }
+
+    const int num_keypts = static_cast<int>(keypts.size());
+    if (num_keypts == 0) {
+        descriptors.release();
+        return;
+    }
 
     // Sample descriptors using bilinear interpolation (cv::getRectSubPix)
     // Grid coordinates for grid_sample: (pt / (W-1)) * 2.0 - 1.0
