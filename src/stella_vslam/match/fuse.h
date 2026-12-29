@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/match/base.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 
 #include <memory>
 
@@ -18,8 +19,9 @@ namespace match {
 
 class fuse final {
 public:
-    explicit fuse(float lowe_ratio)
-        : lowe_ratio_(lowe_ratio) {}
+    explicit fuse(float lowe_ratio,
+                  const scale_distance_filter& scale_dist_filter = scale_distance_filter())
+        : lowe_ratio_(lowe_ratio), scale_dist_filter_(scale_dist_filter) {}
 
     virtual ~fuse() = default;
 
@@ -36,6 +38,7 @@ public:
 
 protected:
     const float lowe_ratio_;
+    const scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace match

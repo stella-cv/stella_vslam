@@ -30,9 +30,11 @@ public:
                          const unsigned int top_n_covisibilities_to_search = 10,
                          const float num_common_words_thr_ratio = 0.8f,
                          const unsigned int max_num_ransac_iter = 30,
-                         const unsigned int max_num_local_keyfrms = 60);
+                         const unsigned int max_num_local_keyfrms = 60,
+                         const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
-    explicit relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node);
+    explicit relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node,
+                         const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
     //! Destructor
     virtual ~relocalizer();
@@ -99,6 +101,8 @@ private:
     const unsigned int max_num_ransac_iter_ = 30;
 
     const unsigned int max_num_local_keyfrms_ = 60;
+
+    const match::scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace module

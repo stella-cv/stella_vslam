@@ -2,6 +2,7 @@
 #define STELLA_VSLAM_MODULE_LOOP_DETECTOR_H
 
 #include "stella_vslam/data/bow_vocabulary.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/type.h"
 #include "stella_vslam/optimize/transform_optimizer.h"
 #include "stella_vslam/optimize/pose_optimizer.h"
@@ -27,7 +28,8 @@ public:
     /**
      * Constructor
      */
-    loop_detector(data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale_in_Sim3_estimation);
+    loop_detector(data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale_in_Sim3_estimation,
+                  const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
     /**
      * Enable loop detection
@@ -194,6 +196,8 @@ private:
     const bool use_fixed_seed_;
 
     const float num_common_words_thr_ratio_ = 0.8f;
+
+    const match::scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace module

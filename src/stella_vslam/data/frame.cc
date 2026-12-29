@@ -57,7 +57,8 @@ void frame::compute_bow(bow_vocabulary* bow_vocab) {
 }
 
 bool frame::can_observe(const std::shared_ptr<landmark>& lm, const float ray_cos_thr,
-                        Vec2_t& reproj, float& x_right, unsigned int& pred_scale_level) const {
+                        Vec2_t& reproj, float& x_right, unsigned int& pred_scale_level,
+                        const match::scale_distance_filter& scale_dist_filter) const {
     const Vec3_t pos_w = lm->get_pos_in_world();
 
     const bool in_image = camera_->reproject_to_image(rot_cw_, trans_cw_, pos_w, reproj, x_right);
@@ -67,9 +68,7 @@ bool frame::can_observe(const std::shared_ptr<landmark>& lm, const float ray_cos
 
     const Vec3_t cam_to_lm_vec = pos_w - trans_wc_;
     const auto cam_to_lm_dist = cam_to_lm_vec.norm();
-    const auto margin_far = 1.3;
-    const auto margin_near = 1.0 / margin_far;
-    if (!lm->is_inside_in_orb_scale(cam_to_lm_dist, margin_far, margin_near)) {
+    if (!scale_dist_filter.is_inside(*lm, cam_to_lm_dist)) {
         return false;
     }
 

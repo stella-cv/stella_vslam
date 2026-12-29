@@ -19,6 +19,7 @@
 #include "stella_vslam/marker_model/aruconano.h"
 #include "stella_vslam/marker_detector/aruconano.h"
 #endif // USE_ARUCO_NANO
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/match/stereo.h"
 #include "stella_vslam/feature/orb_extractor.h"
 #include "stella_vslam/io/trajectory_io.h"
@@ -78,13 +79,15 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
     auto map_format = system_params["map_format"].as<std::string>("msgpack");
     map_database_io_ = io::map_database_io_factory::create(map_format);
 
+    const auto scale_dist_filter = match::scale_distance_filter::from_yaml(system_params);
+
     // tracking module
-    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_);
+    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_, scale_dist_filter);
     // mapping module
-    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_);
+    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_, scale_dist_filter);
     // global optimization module
     if (bow_db_ && bow_vocab_) {
-        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular);
+        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular, scale_dist_filter);
     }
 
     // depthmap factor

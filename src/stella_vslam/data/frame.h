@@ -4,6 +4,7 @@
 #include "stella_vslam/type.h"
 #include "stella_vslam/camera/base.h"
 #include "stella_vslam/feature/orb_params.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/data/frame_observation.h"
 #include "stella_vslam/data/bow_vocabulary.h"
@@ -124,7 +125,8 @@ public:
      * Check observability of the landmark
      */
     bool can_observe(const std::shared_ptr<landmark>& lm, const float ray_cos_thr,
-                     Vec2_t& reproj, float& x_right, unsigned int& pred_scale_level) const;
+                     Vec2_t& reproj, float& x_right, unsigned int& pred_scale_level,
+                     const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter()) const;
 
     bool has_landmark(const std::shared_ptr<landmark>& lm) const;
 
