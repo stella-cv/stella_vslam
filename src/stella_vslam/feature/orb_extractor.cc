@@ -101,7 +101,7 @@ void orb_extractor::extract(const cv::_InputArray& in_image, const cv::_InputArr
 
     if (desc_type_ == descriptor_type::LIFTFEAT) {
 #ifdef ONNXRUNTIME_ENABLED
-        extract_liftfeat(image, in_image_mask.getMat(), keypts, out_descriptors);
+        extract_liftfeat(in_image_mask.getMat(), keypts, out_descriptors);
 #else
         spdlog::warn("LiftFeat is selected but ONNX Runtime is not available. No keypoints will be extracted.");
         keypts.clear();
@@ -109,7 +109,7 @@ void orb_extractor::extract(const cv::_InputArray& in_image, const cv::_InputArr
 #endif
     }
     else {
-        extract_binary_descriptor(image, in_image_mask.getMat(), keypts, out_descriptors);
+        extract_binary_descriptor(in_image_mask.getMat(), keypts, out_descriptors);
     }
 }
 
@@ -330,9 +330,9 @@ void orb_extractor::compute_orb_descriptor(const cv::KeyPoint& keypt, const cv::
     orb_impl_.compute_orb_descriptor(keypt, image, desc);
 }
 
-void orb_extractor::extract_binary_descriptor(const cv::Mat& image, const cv::Mat& image_mask,
+void orb_extractor::extract_binary_descriptor(const cv::Mat& image_mask,
                                               std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) {
-    assert(image.type() == CV_8UC1);
+    assert(image_pyramid_.at(0).type() == CV_8UC1);
 
     std::vector<std::vector<cv::KeyPoint>> all_keypts;
 
@@ -463,7 +463,7 @@ std::vector<int> orb_extractor::compute_liftfeat_level_quotas(const orb_params* 
 }
 
 #ifdef ONNXRUNTIME_ENABLED
-void orb_extractor::extract_liftfeat(const cv::Mat& image, const cv::Mat& image_mask,
+void orb_extractor::extract_liftfeat(const cv::Mat& image_mask,
                                      std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) {
     if (!liftfeat_extractor_) {
         spdlog::warn("LiftFeat extractor is not initialized. No keypoints will be extracted.");

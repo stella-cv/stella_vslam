@@ -135,11 +135,11 @@ private:
     void compute_orb_descriptor(const cv::KeyPoint& keypt, const cv::Mat& image, uchar* desc) const;
 
     //! Extract keypoints and descriptors for ORB / HashSIFT
-    void extract_binary_descriptor(const cv::Mat& image, const cv::Mat& image_mask,
+    void extract_binary_descriptor(const cv::Mat& image_mask,
                                    std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
 
     //! Extract keypoints and descriptors for LiftFeat
-    void extract_liftfeat(const cv::Mat& image, const cv::Mat& image_mask,
+    void extract_liftfeat(const cv::Mat& image_mask,
                           std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
 
     //! Area of node occupied by one feature point
