@@ -6,16 +6,17 @@
 #include "stella_vslam/data/map_database.h"
 #include "stella_vslam/data/orb_params_database.h"
 #include "stella_vslam/feature/orb_params.h"
+#include "stella_vslam/io/map_database_io_msgpack.h"
 #include "stella_vslam/io/map_database_io_sqlite3.h"
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
 using namespace stella_vslam;
@@ -129,23 +130,16 @@ TEST(map_database_io, sqlite3_and_json_roundtrip_float32_64_non_continuous) {
     data::map_database map_db_save(1);
     build_small_map(cam_db_save, op_db_save, map_db_save, descs0, descs1);
 
-    // 1) MessagePack JSON round-trip
+    // 1) MessagePack file save & load round-trip without BoW vocabulary/database
     {
-        nlohmann::json j_kfs, j_lms;
-        map_db_save.to_json(j_kfs, j_lms);
-        const auto msgpack = nlohmann::json::to_msgpack(nlohmann::json{
-            {"cameras", cam_db_save.to_json()},
-            {"orb_params", op_db_save.to_json()},
-            {"keyframes", j_kfs},
-            {"landmarks", j_lms}});
-        const auto j_loaded = nlohmann::json::from_msgpack(msgpack);
+        ScopedTempFile msg_file("test_stella_vslam_float32_map.msg");
+        io::map_database_io_msgpack io_msg;
+        ASSERT_TRUE(io_msg.save(msg_file.path(), &cam_db_save, &op_db_save, &map_db_save));
 
         data::camera_database cam_db_load;
         data::orb_params_database op_db_load;
         data::map_database map_db_load(1);
-        cam_db_load.from_json(j_loaded.at("cameras"));
-        op_db_load.from_json(j_loaded.at("orb_params"));
-        map_db_load.from_json(&cam_db_load, &op_db_load, nullptr, j_loaded.at("keyframes"), j_loaded.at("landmarks"));
+        ASSERT_TRUE(io_msg.load(msg_file.path(), &cam_db_load, &op_db_load, &map_db_load, nullptr, nullptr));
 
         ASSERT_EQ(map_db_load.get_num_keyframes(), 2u);
         ASSERT_EQ(map_db_load.get_num_landmarks(), 4u);
@@ -163,6 +157,19 @@ TEST(map_database_io, sqlite3_and_json_roundtrip_float32_64_non_continuous) {
             EXPECT_EQ(lm->get_descriptor().type(), CV_32F);
             EXPECT_EQ(lm->get_descriptor().cols, 64);
         }
+    }
+
+    // 1b) Empty MessagePack file must fail cleanly
+    {
+        ScopedTempFile empty_msg_file("test_stella_vslam_empty_map.msg");
+        std::ofstream ofs(empty_msg_file.path(), std::ios::out | std::ios::binary);
+        ofs.close();
+
+        io::map_database_io_msgpack io_msg;
+        data::camera_database cam_db_load;
+        data::orb_params_database op_db_load;
+        data::map_database map_db_load(1);
+        EXPECT_FALSE(io_msg.load(empty_msg_file.path(), &cam_db_load, &op_db_load, &map_db_load, nullptr, nullptr));
     }
 
     // 2) SQLite3 save & load round-trip
