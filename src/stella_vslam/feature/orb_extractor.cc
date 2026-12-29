@@ -25,13 +25,18 @@ orb_extractor::orb_extractor(const orb_params* orb_params,
     hash_sift_ = cv::cuda::HashSIFT::create(1.0, cv::cuda::HashSIFT::SIZE_256_BITS);
 #endif
 #ifdef ONNXRUNTIME_ENABLED
-    if (desc_type_ == descriptor_type::LIFTFEAT && !onnx_model_path.empty()) {
-        onnx_model_path_ = onnx_model_path;
-        try {
-            liftfeat_extractor_ = std::make_unique<liftfeat_extractor>(onnx_model_path_, 0.015f, 4096);
+    if (desc_type_ == descriptor_type::LIFTFEAT) {
+        if (onnx_model_path.empty()) {
+            spdlog::warn("LiftFeat is selected but onnx_model_path is empty.");
         }
-        catch (const std::exception& e) {
-            spdlog::warn("Failed to initialize LiftFeat extractor: {}", e.what());
+        else {
+            onnx_model_path_ = onnx_model_path;
+            try {
+                liftfeat_extractor_ = std::make_unique<liftfeat_extractor>(onnx_model_path_, 0.015f, 4096);
+            }
+            catch (const std::exception& e) {
+                spdlog::warn("Failed to initialize LiftFeat extractor: {}", e.what());
+            }
         }
     }
 #endif
@@ -380,6 +385,13 @@ void orb_extractor::extract_binary_descriptor(const cv::Mat& image, const cv::Ma
 #ifdef ONNXRUNTIME_ENABLED
 void orb_extractor::extract_liftfeat(const cv::Mat& image, const cv::Mat& image_mask,
                                      std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) {
+    if (!liftfeat_extractor_) {
+        spdlog::warn("LiftFeat extractor is not initialized. No keypoints will be extracted.");
+        keypts.clear();
+        out_descriptors.release();
+        return;
+    }
+
     std::vector<std::vector<cv::KeyPoint>> lift_keypts(orb_params_->num_levels_);
     std::vector<cv::Mat> all_descs;
     all_descs.reserve(orb_params_->num_levels_);
