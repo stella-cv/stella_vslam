@@ -276,6 +276,9 @@ private:
     // (e.g. for the camera with width of 900-pixel and 90-degree FOV, 0.2 degree is equivalent to 2 pixel in the horizontal direction)
     float residual_rad_thr_ = 0.2 * M_PI / 180.0;
 
+    //! Scale ratio factor for two-view triangulation (< 0: legacy 2 * max(scale_factor), 0: disabled, > 0: explicit threshold)
+    float triangulate_scale_ratio_factor_ = -1.0f;
+
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
 };

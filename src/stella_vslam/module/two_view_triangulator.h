@@ -25,7 +25,7 @@ public:
      * Constructor
      */
     explicit two_view_triangulator(const std::shared_ptr<data::keyframe>& keyfrm_1, const std::shared_ptr<data::keyframe>& keyfrm_2,
-                                   const float rays_parallax_deg_thr = 1.0);
+                                   const float rays_parallax_deg_thr = 1.0, const float scale_ratio_factor = -1.0f);
 
     /**
      * Destructor
@@ -91,6 +91,10 @@ inline bool two_view_triangulator::check_depth_is_positive(const Vec3_t& pos_w, 
 }
 
 inline bool two_view_triangulator::check_scale_factors(const Vec3_t& pos_w, const float scale_factor_1, const float scale_factor_2) const {
+    if (ratio_factor_ <= 0.0f) {
+        return true;
+    }
+
     const Vec3_t cam_1_to_lm_vec = pos_w - cam_center_1_;
     const auto cam_1_to_lm_dist = cam_1_to_lm_vec.norm();
 
