@@ -95,6 +95,12 @@ int liftfeat_extractor::extract(const cv::_InputArray& in_image,
     const int new_H = (H / 32) * 32;
     const int new_W = (W / 32) * 32;
 
+    if (new_H == 0 || new_W == 0) {
+        keypts.clear();
+        descriptors.release();
+        return 0;
+    }
+
     cv::Mat resized_image;
     float scale_x = 1.0f;
     float scale_y = 1.0f;
