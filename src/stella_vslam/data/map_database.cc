@@ -579,16 +579,27 @@ bool map_database::load_keyframes_from_db(sqlite3* db,
         return false;
     }
 
+    std::vector<std::shared_ptr<data::keyframe>> loaded_keyframes;
     int ret = SQLITE_ERROR;
     while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
         auto keyfrm = data::keyframe::from_stmt(stmt, cam_db, orb_params_db, bow_vocab, next_keyframe_id_);
-        // Append to map database
-        assert(!keyframes_.count(keyfrm->id_));
-        keyframes_[keyfrm->id_] = keyfrm;
+        if (!keyfrm) {
+            sqlite3_finalize(stmt);
+            return false;
+        }
+        loaded_keyframes.push_back(keyfrm);
     }
 
     sqlite3_finalize(stmt);
-    return ret == SQLITE_DONE;
+    if (ret != SQLITE_DONE) {
+        return false;
+    }
+
+    for (const auto& keyfrm : loaded_keyframes) {
+        assert(!keyframes_.count(keyfrm->id_));
+        keyframes_[keyfrm->id_] = keyfrm;
+    }
+    return true;
 }
 
 bool map_database::load_landmarks_from_db(sqlite3* db, const std::string& table_name) {

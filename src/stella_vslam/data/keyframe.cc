@@ -12,6 +12,7 @@
 #include "stella_vslam/feature/orb_params.h"
 #include "stella_vslam/util/converter.h"
 
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -192,27 +193,33 @@ std::shared_ptr<keyframe> keyframe::from_stmt(sqlite3_stmt* stmt,
     column_id++;
     std::vector<cv::KeyPoint> undist_keypts(num_keypts);
     p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, column_id));
-    std::memcpy(undist_keypts.data(), p, sqlite3_column_bytes(stmt, column_id));
+    const int undist_keypts_bytes = sqlite3_column_bytes(stmt, column_id);
+    if (undist_keypts_bytes > 0) {
+        std::memcpy(undist_keypts.data(), p, undist_keypts_bytes);
+    }
     column_id++;
     std::vector<float> stereo_x_right;
     std::vector<float> depths;
     if (camera->setup_type_ != stella_vslam::camera::setup_type_t::Monocular) {
         stereo_x_right.resize(num_keypts);
         p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, column_id));
-        std::memcpy(stereo_x_right.data(), p, sqlite3_column_bytes(stmt, column_id));
+        const int x_right_bytes = sqlite3_column_bytes(stmt, column_id);
+        if (x_right_bytes > 0) {
+            std::memcpy(stereo_x_right.data(), p, x_right_bytes);
+        }
         column_id++;
         depths.resize(num_keypts);
         p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, column_id));
-        std::memcpy(depths.data(), p, sqlite3_column_bytes(stmt, column_id));
+        const int depths_bytes = sqlite3_column_bytes(stmt, column_id);
+        if (depths_bytes > 0) {
+            std::memcpy(depths.data(), p, depths_bytes);
+        }
         column_id++;
     }
     else {
         column_id += 2;
     }
-    cv::Mat descriptors(num_keypts, 32, CV_8U);
-    p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, column_id));
-    std::memcpy(descriptors.data, p, sqlite3_column_bytes(stmt, column_id));
-    column_id++;
+    const int desc_col_id = column_id++;
 
     std::unordered_map<unsigned int, marker2d> markers_2d;
     if (sqlite3_column_count(stmt) > column_id) {
@@ -222,12 +229,74 @@ std::shared_ptr<keyframe> keyframe::from_stmt(sqlite3_stmt* stmt,
         std::vector<double> markers_blob(num_markers * MARKERS2D_BLOB_NUM_DOUBLES);
 
         p = reinterpret_cast<const char*>(sqlite3_column_blob(stmt, column_id));
-        assert(static_cast<size_t>(sqlite3_column_bytes(stmt, column_id)) == markers_blob.size() * sizeof(double));
-        std::memcpy(markers_blob.data(), p, sqlite3_column_bytes(stmt, column_id));
+        const int markers_bytes = sqlite3_column_bytes(stmt, column_id);
+        assert(static_cast<size_t>(markers_bytes) == markers_blob.size() * sizeof(double));
+        if (markers_bytes > 0) {
+            std::memcpy(markers_blob.data(), p, markers_bytes);
+        }
         column_id++;
 
         assert(markers_blob.size() == MARKERS2D_BLOB_NUM_DOUBLES * num_markers);
         markers_2d = markers2d_from_blob(num_markers, markers_blob);
+    }
+
+    int desc_cols = 32;
+    int desc_type = CV_8U;
+    if (sqlite3_column_count(stmt) > column_id + 1) {
+        const int cols_sql_type = sqlite3_column_type(stmt, column_id);
+        const int type_sql_type = sqlite3_column_type(stmt, column_id + 1);
+        if (cols_sql_type == SQLITE_INTEGER && type_sql_type == SQLITE_INTEGER) {
+            desc_cols = sqlite3_column_int(stmt, column_id);
+            desc_type = sqlite3_column_int(stmt, column_id + 1);
+        }
+        else if (cols_sql_type == SQLITE_NULL && type_sql_type == SQLITE_NULL) {
+            desc_cols = 32;
+            desc_type = CV_8U;
+        }
+        else {
+            spdlog::error("SQLite keyframe {}: invalid SQL column types for desc_cols/desc_type ({}, {})",
+                          id, cols_sql_type, type_sql_type);
+            return nullptr;
+        }
+        column_id += 2;
+    }
+
+    const void* desc_blob_ptr = sqlite3_column_blob(stmt, desc_col_id);
+    const int desc_blob_bytes = sqlite3_column_bytes(stmt, desc_col_id);
+
+    if ((desc_type != CV_8UC1 && desc_type != CV_32FC1)
+        || desc_cols < 0
+        || desc_blob_bytes < 0
+        || num_keypts > static_cast<unsigned int>(std::numeric_limits<int>::max())
+        || (num_keypts > 0 && desc_cols == 0)) {
+        spdlog::error("SQLite keyframe {}: invalid descriptor metadata (type={}, cols={}, rows={}, bytes={})",
+                      id, desc_type, desc_cols, num_keypts, desc_blob_bytes);
+        return nullptr;
+    }
+
+    size_t expected_desc_bytes = 0;
+    if (num_keypts > 0 && desc_cols > 0) {
+        const size_t elem_size = static_cast<size_t>(CV_ELEM_SIZE(desc_type));
+        const size_t u_rows = static_cast<size_t>(num_keypts);
+        const size_t u_cols = static_cast<size_t>(desc_cols);
+        if (u_cols > std::numeric_limits<size_t>::max() / elem_size
+            || u_rows > std::numeric_limits<size_t>::max() / (u_cols * elem_size)) {
+            spdlog::error("SQLite keyframe {}: descriptor byte size overflow (rows={}, cols={}, type={})",
+                          id, num_keypts, desc_cols, desc_type);
+            return nullptr;
+        }
+        expected_desc_bytes = u_rows * u_cols * elem_size;
+    }
+    if (static_cast<size_t>(desc_blob_bytes) != expected_desc_bytes
+        || (expected_desc_bytes > 0 && desc_blob_ptr == nullptr)) {
+        spdlog::error("SQLite keyframe {}: descriptor blob size mismatch (actual={} bytes, expected={} bytes)",
+                      id, desc_blob_bytes, expected_desc_bytes);
+        return nullptr;
+    }
+
+    cv::Mat descriptors(static_cast<int>(num_keypts), desc_cols, desc_type);
+    if (expected_desc_bytes > 0) {
+        std::memcpy(descriptors.data, desc_blob_ptr, expected_desc_bytes);
     }
 
     auto bearings = eigen_alloc_vector<Vec3_t>();
@@ -336,14 +405,36 @@ bool keyframe::bind_to_stmt(sqlite3* db, sqlite3_stmt* stmt) const {
         const auto& depths = frm_obs_.depths_;
         ret = sqlite3_bind_blob(stmt, column_id++, depths.data(), depths.size() * sizeof(std::remove_reference<decltype(depths)>::type::value_type), SQLITE_TRANSIENT);
     }
+    const auto& descriptors = frm_obs_.descriptors_;
     if (ret == SQLITE_OK) {
-        const auto& descriptors = frm_obs_.descriptors_;
-        assert(descriptors.dims == 2);
-        assert(descriptors.channels() == 1);
-        assert(descriptors.cols == 32);
-        assert(descriptors.rows > 0 && static_cast<size_t>(descriptors.rows) == num_keypts);
-        assert(descriptors.elemSize() == 1);
-        ret = sqlite3_bind_blob(stmt, column_id++, descriptors.data, descriptors.total() * descriptors.elemSize(), SQLITE_TRANSIENT);
+        if (descriptors.type() != CV_8UC1 && descriptors.type() != CV_32FC1) {
+            spdlog::error("SQLite keyframe {}: unsupported descriptor type ({})", id_, descriptors.type());
+            return false;
+        }
+        if (descriptors.dims > 2 || (descriptors.rows > 0 && descriptors.cols == 0)) {
+            spdlog::error("SQLite keyframe {}: invalid descriptor dimensions (dims={}, rows={}, cols={})",
+                          id_, descriptors.dims, descriptors.rows, descriptors.cols);
+            return false;
+        }
+        if (static_cast<size_t>(descriptors.rows) != num_keypts) {
+            spdlog::error("SQLite keyframe {}: descriptor row count mismatch (rows={}, num_keypts={})",
+                          id_, descriptors.rows, num_keypts);
+            return false;
+        }
+        if (descriptors.empty()) {
+            ret = sqlite3_bind_blob(stmt, column_id++, nullptr, 0, SQLITE_TRANSIENT);
+        }
+        else {
+            const cv::Mat contiguous_descs = descriptors.isContinuous() ? descriptors : descriptors.clone();
+            const size_t num_bytes = contiguous_descs.total() * contiguous_descs.elemSize();
+            if (num_bytes > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                spdlog::error("SQLite keyframe {}: descriptor blob exceeds SQLite int limit ({} bytes)",
+                              id_, num_bytes);
+                return false;
+            }
+            ret = sqlite3_bind_blob(stmt, column_id++, contiguous_descs.data,
+                                    static_cast<int>(num_bytes), SQLITE_TRANSIENT);
+        }
     }
     size_t num_markers = 0;
     if (ret == SQLITE_OK) {
@@ -355,6 +446,12 @@ bool keyframe::bind_to_stmt(sqlite3* db, sqlite3_stmt* stmt) const {
         std::vector<double> marker2d_blob = markers2d_to_blob(markers_2d_);
         assert(marker2d_blob.size() == MARKERS2D_BLOB_NUM_DOUBLES * markers_2d_.size());
         ret = sqlite3_bind_blob(stmt, column_id++, marker2d_blob.data(), marker2d_blob.size() * sizeof(double), SQLITE_TRANSIENT);
+    }
+    if (ret == SQLITE_OK) {
+        ret = sqlite3_bind_int64(stmt, column_id++, descriptors.cols);
+    }
+    if (ret == SQLITE_OK) {
+        ret = sqlite3_bind_int64(stmt, column_id++, descriptors.type());
     }
     if (ret != SQLITE_OK) {
         spdlog::error("SQLite error (bind): {}", sqlite3_errmsg(db));
