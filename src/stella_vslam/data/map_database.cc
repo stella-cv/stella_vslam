@@ -11,6 +11,8 @@
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/util/sqlite3.h"
 
+#include <stdexcept>
+
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
@@ -387,7 +389,11 @@ void map_database::register_keyframe(camera_database* cam_db, orb_params_databas
     // descriptors
     const auto json_descriptors = json_keyfrm.at("descs");
     const auto descriptors = convert_json_to_descriptors(json_descriptors);
-    assert(descriptors.rows == static_cast<int>(num_keypts));
+    if (descriptors.rows != static_cast<int>(num_keypts)) {
+        throw std::runtime_error("Descriptor row count mismatch in JSON: expected "
+                                 + std::to_string(num_keypts) + ", got "
+                                 + std::to_string(descriptors.rows));
+    }
 
     // Construct a new object
     data::bow_vector bow_vec;

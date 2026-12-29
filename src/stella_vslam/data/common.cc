@@ -5,10 +5,143 @@
 #include "stella_vslam/camera/equirectangular.h"
 #include "stella_vslam/camera/radial_division.h"
 
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 
 namespace stella_vslam {
 namespace data {
+
+namespace {
+
+bool is_supported_descriptor_type(const int cv_type) {
+    return cv_type == CV_8UC1 || cv_type == CV_32FC1;
+}
+
+std::string base64_encode(const uint8_t* data, const size_t len) {
+    static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len / 3) + (len % 3 != 0 ? 1 : 0)) * 4);
+    size_t i = 0;
+    while (i + 3 <= len) {
+        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16)
+                           | (static_cast<uint32_t>(data[i + 1]) << 8)
+                           | static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kTable[(v >> 18) & 0x3F]);
+        out.push_back(kTable[(v >> 12) & 0x3F]);
+        out.push_back(kTable[(v >> 6) & 0x3F]);
+        out.push_back(kTable[v & 0x3F]);
+        i += 3;
+    }
+    const size_t rem = len - i;
+    if (rem == 1) {
+        const uint32_t v = static_cast<uint32_t>(data[i]) << 16;
+        out.push_back(kTable[(v >> 18) & 0x3F]);
+        out.push_back(kTable[(v >> 12) & 0x3F]);
+        out.push_back('=');
+        out.push_back('=');
+    }
+    else if (rem == 2) {
+        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16)
+                           | (static_cast<uint32_t>(data[i + 1]) << 8);
+        out.push_back(kTable[(v >> 18) & 0x3F]);
+        out.push_back(kTable[(v >> 12) & 0x3F]);
+        out.push_back(kTable[(v >> 6) & 0x3F]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+bool base64_decode(const std::string& input, std::vector<uint8_t>& out) {
+    out.clear();
+    if (input.empty()) {
+        return true;
+    }
+    if (input.size() % 4 != 0) {
+        return false;
+    }
+
+    auto decode_char = [](const unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') {
+            return c - 'A';
+        }
+        if (c >= 'a' && c <= 'z') {
+            return c - 'a' + 26;
+        }
+        if (c >= '0' && c <= '9') {
+            return c - '0' + 52;
+        }
+        if (c == '+') {
+            return 62;
+        }
+        if (c == '/') {
+            return 63;
+        }
+        return -1;
+    };
+
+    const size_t n = input.size();
+    size_t pad = 0;
+    if (input[n - 1] == '=') {
+        ++pad;
+    }
+    if (input[n - 2] == '=') {
+        ++pad;
+    }
+    out.reserve((n / 4) * 3 - pad);
+
+    for (size_t i = 0; i < n; i += 4) {
+        const bool is_last = (i + 4 == n);
+        const int v0 = decode_char(static_cast<unsigned char>(input[i]));
+        const int v1 = decode_char(static_cast<unsigned char>(input[i + 1]));
+        if (v0 < 0 || v1 < 0) {
+            out.clear();
+            return false;
+        }
+        const bool p2 = (input[i + 2] == '=');
+        const bool p3 = (input[i + 3] == '=');
+        if ((p2 || p3) && !is_last) {
+            out.clear();
+            return false;
+        }
+        if (p2 && !p3) {
+            out.clear();
+            return false;
+        }
+
+        const int v2 = p2 ? 0 : decode_char(static_cast<unsigned char>(input[i + 2]));
+        const int v3 = p3 ? 0 : decode_char(static_cast<unsigned char>(input[i + 3]));
+        if (v2 < 0 || v3 < 0) {
+            out.clear();
+            return false;
+        }
+        if ((p2 && (v1 & 0x0F) != 0) || (!p2 && p3 && (v2 & 0x03) != 0)) {
+            out.clear();
+            return false;
+        }
+
+        const uint32_t triple = (static_cast<uint32_t>(v0) << 18)
+                                | (static_cast<uint32_t>(v1) << 12)
+                                | (static_cast<uint32_t>(v2) << 6)
+                                | static_cast<uint32_t>(v3);
+        out.push_back(static_cast<uint8_t>((triple >> 16) & 0xFF));
+        if (!p2) {
+            out.push_back(static_cast<uint8_t>((triple >> 8) & 0xFF));
+        }
+        if (!p3) {
+            out.push_back(static_cast<uint8_t>(triple & 0xFF));
+        }
+    }
+    return true;
+}
+
+} // namespace
 
 nlohmann::json convert_rotation_to_json(const Mat33_t& rot_cw) {
     const Quat_t quat_cw(rot_cw);
@@ -55,28 +188,117 @@ std::vector<cv::KeyPoint> convert_json_to_keypoints(const nlohmann::json& json_k
 }
 
 nlohmann::json convert_descriptors_to_json(const cv::Mat& descriptors) {
-    std::vector<nlohmann::json> json_descriptors(descriptors.rows);
-    for (int idx = 0; idx < descriptors.rows; ++idx) {
-        const cv::Mat& desc = descriptors.row(idx);
-        const auto* p = desc.ptr<uint32_t>();
-        std::vector<nlohmann::json> numbered_desc(8);
-        for (unsigned int j = 0; j < 8; ++j, ++p) {
-            numbered_desc.at(j) = *p;
-        }
-        json_descriptors.at(idx) = numbered_desc;
+    if (!is_supported_descriptor_type(descriptors.type())) {
+        throw std::runtime_error("Unsupported descriptor cv::Mat type for JSON serialization: "
+                                 + std::to_string(descriptors.type()));
     }
-    return json_descriptors;
+    if (descriptors.dims > 2 || (descriptors.rows > 0 && descriptors.cols == 0)) {
+        throw std::runtime_error("Invalid descriptor cv::Mat dimensions for JSON serialization");
+    }
+
+    if (descriptors.empty()) {
+        if (descriptors.type() == CV_8UC1 && (descriptors.cols == 32 || descriptors.cols == 0)) {
+            return nlohmann::json::array();
+        }
+        return nlohmann::json{{"type", descriptors.type()},
+                              {"cols", descriptors.cols},
+                              {"rows", 0},
+                              {"encoding", "base64"},
+                              {"data", ""}};
+    }
+
+    // Preserve legacy array-of-8-uint32 format for CV_8U, 32-column descriptors
+    if (descriptors.type() == CV_8UC1 && descriptors.cols == 32) {
+        std::vector<nlohmann::json> json_descriptors(descriptors.rows);
+        for (int idx = 0; idx < descriptors.rows; ++idx) {
+            const cv::Mat& desc = descriptors.row(idx);
+            const auto* bytes = desc.ptr<uint8_t>();
+            std::vector<nlohmann::json> numbered_desc(8);
+            for (unsigned int j = 0; j < 8; ++j) {
+                uint32_t word = 0;
+                std::memcpy(&word, bytes + j * sizeof(uint32_t), sizeof(uint32_t));
+                numbered_desc.at(j) = word;
+            }
+            json_descriptors.at(idx) = numbered_desc;
+        }
+        return json_descriptors;
+    }
+
+    const cv::Mat contiguous = descriptors.isContinuous() ? descriptors : descriptors.clone();
+    const size_t num_bytes = contiguous.total() * contiguous.elemSize();
+    return nlohmann::json{{"type", contiguous.type()},
+                          {"cols", contiguous.cols},
+                          {"rows", contiguous.rows},
+                          {"encoding", "base64"},
+                          {"data", base64_encode(contiguous.data, num_bytes)}};
 }
 
 cv::Mat convert_json_to_descriptors(const nlohmann::json& json_descriptors) {
-    cv::Mat descriptors(json_descriptors.size(), 32, CV_8U);
-    for (unsigned int idx = 0; idx < json_descriptors.size(); ++idx) {
-        const auto& json_descriptor = json_descriptors.at(idx);
-        auto p = descriptors.row(idx).ptr<uint32_t>();
-        for (unsigned int i = 0; i < 8; ++i, ++p) {
-            *p = json_descriptor.at(i).get<uint32_t>();
+    // Legacy format: array of [8 x uint32_t] -> CV_8U, 32 cols
+    if (json_descriptors.is_array()) {
+        cv::Mat descriptors(static_cast<int>(json_descriptors.size()), 32, CV_8U);
+        for (unsigned int idx = 0; idx < json_descriptors.size(); ++idx) {
+            const auto& json_descriptor = json_descriptors.at(idx);
+            if (!json_descriptor.is_array() || json_descriptor.size() != 8) {
+                throw std::runtime_error("Invalid legacy descriptor row in JSON: expected 8 uint32 elements");
+            }
+            auto* bytes = descriptors.row(idx).ptr<uint8_t>();
+            for (unsigned int i = 0; i < 8; ++i) {
+                const uint32_t word = json_descriptor.at(i).get<uint32_t>();
+                std::memcpy(bytes + i * sizeof(uint32_t), &word, sizeof(uint32_t));
+            }
         }
+        return descriptors;
     }
+
+    if (!json_descriptors.is_object()) {
+        throw std::runtime_error("Invalid descriptor JSON format: expected array or object");
+    }
+
+    const int type = json_descriptors.at("type").get<int>();
+    const int cols = json_descriptors.at("cols").get<int>();
+    const int rows = json_descriptors.at("rows").get<int>();
+    const std::string encoding = json_descriptors.at("encoding").get<std::string>();
+    const std::string data_str = json_descriptors.at("data").get<std::string>();
+
+    if (!is_supported_descriptor_type(type)) {
+        throw std::runtime_error("Unsupported descriptor cv::Mat type in JSON: " + std::to_string(type));
+    }
+    if (encoding != "base64") {
+        throw std::runtime_error("Unsupported descriptor encoding in JSON: " + encoding);
+    }
+    if (rows < 0 || cols < 0 || (rows > 0 && cols == 0)) {
+        throw std::runtime_error("Invalid descriptor dimensions in JSON");
+    }
+    if (rows == 0) {
+        if (!data_str.empty()) {
+            throw std::runtime_error("Non-empty descriptor data for zero rows in JSON");
+        }
+        return cv::Mat(0, cols, type);
+    }
+
+    const size_t elem_size = static_cast<size_t>(CV_ELEM_SIZE(type));
+    const size_t u_rows = static_cast<size_t>(rows);
+    const size_t u_cols = static_cast<size_t>(cols);
+    if (u_cols > std::numeric_limits<size_t>::max() / elem_size
+        || u_rows > std::numeric_limits<size_t>::max() / (u_cols * elem_size)) {
+        throw std::runtime_error("Descriptor byte size overflow in JSON");
+    }
+    const size_t expected_bytes = u_rows * u_cols * elem_size;
+
+    std::vector<uint8_t> raw;
+    if (!base64_decode(data_str, raw)) {
+        spdlog::error("Failed to decode descriptor base64 payload (invalid base64 syntax)");
+        throw std::runtime_error("Invalid base64 descriptor data in JSON");
+    }
+    if (raw.size() != expected_bytes) {
+        spdlog::error("Descriptor base64 payload size mismatch (decoded={} bytes, expected={} bytes)",
+                      raw.size(), expected_bytes);
+        throw std::runtime_error("Truncated or oversized descriptor data in JSON");
+    }
+
+    cv::Mat descriptors(rows, cols, type);
+    std::memcpy(descriptors.data, raw.data(), expected_bytes);
     return descriptors;
 }
 
