@@ -2,6 +2,7 @@
 #include "stella_vslam/camera/base.h"
 #include "stella_vslam/data/keyframe.h"
 #include "stella_vslam/data/landmark.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 #include <vector>
 
@@ -20,6 +21,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
     const Vec3_t trans_wc = -rot_cw.transpose() * trans_cw;
     unsigned int num_fused = 0;
     std::unordered_set<unsigned int> already_matched_idx_in_keyfrm;
+    auto& diag = util::diagnostic_counters::instance();
 
     duplicated_lms_in_keyfrm.clear();
 
@@ -44,13 +46,21 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
 
         // Ignore if it is reprojected outside the image
         if (!in_image) {
+            diag.fuse_rej_out_of_image.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
         // Check if it's within ORB scale levels
         const Vec3_t cam_to_lm_vec = pos_w - trans_wc;
         const auto cam_to_lm_dist = cam_to_lm_vec.norm();
-        if (!scale_dist_filter_.is_inside(*lm, cam_to_lm_dist)) {
+        const auto dist_check = scale_dist_filter_.check(*lm, cam_to_lm_dist);
+        if (dist_check != scale_distance_filter::result::ok) {
+            if (dist_check == scale_distance_filter::result::too_near) {
+                diag.fuse_rej_dist_near.fetch_add(1, std::memory_order_relaxed);
+            }
+            else {
+                diag.fuse_rej_dist_far.fetch_add(1, std::memory_order_relaxed);
+            }
             continue;
         }
 
@@ -59,6 +69,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
         const Vec3_t obs_mean_normal = lm->get_obs_mean_normal();
 
         if (cam_to_lm_vec.dot(obs_mean_normal) < 0.5 * cam_to_lm_dist) {
+            diag.fuse_rej_viewing_angle.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -69,6 +80,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
         const auto indices = keyfrm->get_keypoints_in_cell(reproj(0), reproj(1), margin * keyfrm->orb_params_->scale_factors_.at(pred_scale_level), min_level, max_level);
 
         if (indices.empty()) {
+            diag.fuse_rej_empty_cell.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -96,6 +108,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
                     // n=3
                     constexpr float chi_sq_3D = 7.81473;
                     if (chi_sq_3D < reproj_error_sq * keyfrm->orb_params_->inv_level_sigma_sq_.at(scale_level)) {
+                        diag.fuse_rej_reproj_chi2.fetch_add(1, std::memory_order_relaxed);
                         continue;
                     }
                 }
@@ -108,6 +121,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
                     // n=2
                     constexpr float chi_sq_2D = 5.99146;
                     if (chi_sq_2D < reproj_error_sq * keyfrm->orb_params_->inv_level_sigma_sq_.at(scale_level)) {
+                        diag.fuse_rej_reproj_chi2.fetch_add(1, std::memory_order_relaxed);
                         continue;
                     }
                 }
@@ -124,6 +138,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
         }
 
         if (HAMMING_DIST_THR_LOW < best_dist) {
+            diag.fuse_rej_desc_thr_low.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -143,6 +158,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
         }
 
         ++num_fused;
+        diag.fuse_fused_or_connected.fetch_add(1, std::memory_order_relaxed);
     }
 
     return num_fused;

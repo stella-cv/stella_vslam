@@ -1,10 +1,12 @@
 #include "stella_vslam/feature/liftfeat_extractor.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 
 #include <spdlog/spdlog.h>
@@ -164,6 +166,26 @@ int liftfeat_extractor::extract(const cv::_InputArray& in_image,
     // Decode outputs
     keypts.clear();
     decode_outputs(score_map, desc_map, Hc, Wc, new_H, new_W, effective_max_keypoints, keypts, descriptors);
+
+    // Record low-cost response statistics
+    if (keypts.empty()) {
+        util::diagnostic_counters::instance().record_liftfeat_responses(0.0f, 0.0f, 0.0, 0);
+    }
+    else {
+        float min_resp = std::numeric_limits<float>::max();
+        float max_resp = -std::numeric_limits<float>::max();
+        double sum_resp = 0.0;
+        for (const auto& kp : keypts) {
+            if (kp.response < min_resp) {
+                min_resp = kp.response;
+            }
+            if (kp.response > max_resp) {
+                max_resp = kp.response;
+            }
+            sum_resp += static_cast<double>(kp.response);
+        }
+        util::diagnostic_counters::instance().record_liftfeat_responses(min_resp, max_resp, sum_resp, keypts.size());
+    }
 
     // Scale coordinates back to original image size
     if (!keypts.empty()) {

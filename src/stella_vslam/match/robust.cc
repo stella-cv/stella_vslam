@@ -7,6 +7,7 @@
 #include "stella_vslam/match/robust.h"
 #include "stella_vslam/solve/essential_solver.h"
 #include "stella_vslam/util/angle.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 namespace stella_vslam {
 namespace match {
@@ -17,6 +18,7 @@ unsigned int robust::match_for_triangulation(const std::shared_ptr<data::keyfram
                                              std::vector<std::pair<unsigned int, unsigned int>>& matched_idx_pairs,
                                              const float residual_rad_thr) const {
     unsigned int num_matches = 0;
+    auto& diag = util::diagnostic_counters::instance();
 
     // Project the center of keyframe 1 to keyframe 2
     // to acquire the epipole coordinates of the candidate keyframe
@@ -86,7 +88,11 @@ unsigned int robust::match_for_triangulation(const std::shared_ptr<data::keyfram
             // Compute the distance
             const auto hamm_dist = compute_descriptor_distance(desc_1, desc_2);
 
-            if (HAMMING_DIST_THR_LOW < hamm_dist || best_hamm_dist < hamm_dist) {
+            if (HAMMING_DIST_THR_LOW < hamm_dist) {
+                diag.robust_tri_rej_desc_thr_low.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (best_hamm_dist < hamm_dist) {
                 continue;
             }
 
@@ -98,6 +104,7 @@ unsigned int robust::match_for_triangulation(const std::shared_ptr<data::keyfram
 
                 // Do not allow to match if the formed angle is narrower that the threshold value
                 if (cos_dist_thr < cos_dist) {
+                    diag.robust_tri_rej_epipole.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
             }
@@ -116,6 +123,9 @@ unsigned int robust::match_for_triangulation(const std::shared_ptr<data::keyfram
                     second_best_hamm_dist = hamm_dist;
                 }
             }
+            else {
+                diag.robust_tri_rej_epipolar_angle.fetch_add(1, std::memory_order_relaxed);
+            }
         }
 
         if (best_idx_2 < 0) {
@@ -124,12 +134,14 @@ unsigned int robust::match_for_triangulation(const std::shared_ptr<data::keyfram
 
         // Ratio test
         if (lowe_ratio_ * second_best_hamm_dist < static_cast<float>(best_hamm_dist)) {
+            diag.robust_tri_rej_lowe_ratio.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
         is_already_matched_in_keyfrm_2.at(best_idx_2) = true;
         matched_indices_2_in_keyfrm_1.at(idx_1) = best_idx_2;
         ++num_matches;
+        diag.robust_tri_matched.fetch_add(1, std::memory_order_relaxed);
     }
 
     matched_idx_pairs.clear();

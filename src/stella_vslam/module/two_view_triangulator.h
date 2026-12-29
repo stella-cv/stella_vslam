@@ -53,7 +53,8 @@ private:
     /**
      * Check estimated and actual scale factors are within the acceptable threshold
      */
-    bool check_scale_factors(const Vec3_t& pos_w, const float scale_factor_1, const float scale_factor_2) const;
+    bool check_scale_factors(const Vec3_t& pos_w, const float scale_factor_1, const float scale_factor_2,
+                             double* out_dist_ratio = nullptr) const;
 
     //! pointer to keyframe 1
     std::shared_ptr<data::keyframe> const keyfrm_1_;
@@ -90,7 +91,8 @@ inline bool two_view_triangulator::check_depth_is_positive(const Vec3_t& pos_w, 
     return camera->model_type_ == camera::model_type_t::Equirectangular || 0 < pos_z;
 }
 
-inline bool two_view_triangulator::check_scale_factors(const Vec3_t& pos_w, const float scale_factor_1, const float scale_factor_2) const {
+inline bool two_view_triangulator::check_scale_factors(const Vec3_t& pos_w, const float scale_factor_1, const float scale_factor_2,
+                                                       double* out_dist_ratio) const {
     if (ratio_factor_ <= 0.0f) {
         return true;
     }
@@ -107,6 +109,10 @@ inline bool two_view_triangulator::check_scale_factors(const Vec3_t& pos_w, cons
 
     const auto ratio_dists = cam_2_to_lm_dist / cam_1_to_lm_dist;
     const auto ratio_octave = scale_factor_1 / scale_factor_2;
+
+    if (out_dist_ratio) {
+        *out_dist_ratio = std::max(static_cast<double>(ratio_dists), 1.0 / static_cast<double>(ratio_dists));
+    }
 
     return ratio_octave / ratio_dists < ratio_factor_ && ratio_dists / ratio_octave < ratio_factor_;
 }

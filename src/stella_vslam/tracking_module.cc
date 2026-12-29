@@ -10,6 +10,7 @@
 #include "stella_vslam/match/projection.h"
 #include "stella_vslam/module/local_map_updater.h"
 #include "stella_vslam/optimize/pose_optimizer_factory.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 #include "stella_vslam/util/yaml.h"
 
 #include <chrono>
@@ -133,6 +134,10 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
 
     curr_frm_ = curr_frm;
 
+    const auto t_start = std::chrono::steady_clock::now();
+    auto& diag = util::diagnostic_counters::instance();
+    diag.track_total_frames.fetch_add(1, std::memory_order_relaxed);
+
     bool succeeded = false;
     if (tracking_state_ == tracker_state_t::Initializing) {
         succeeded = initialize();
@@ -145,6 +150,10 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
         unsigned int num_reliable_lms = 0;
         const unsigned int min_num_obs_thr = (3 <= map_db_->get_num_keyframes()) ? 3 : 2;
         succeeded = track(relocalization_is_needed, num_tracked_lms, num_reliable_lms, min_num_obs_thr);
+        if (succeeded) {
+            diag.track_succeeded_frames.fetch_add(1, std::memory_order_relaxed);
+            diag.track_sum_tracked_lms.fetch_add(num_tracked_lms, std::memory_order_relaxed);
+        }
 
         // check to insert the new keyframe derived from the current frame
         if (succeeded && !is_stopped_keyframe_insertion_ && new_keyframe_is_needed(num_tracked_lms, num_reliable_lms, min_num_obs_thr)) {
@@ -158,11 +167,14 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
     }
     else if (tracking_state_ == tracker_state_t::Tracking) {
         tracking_state_ = tracker_state_t::Lost;
+        diag.track_lost_count.fetch_add(1, std::memory_order_relaxed);
 
         spdlog::info("tracking lost: frame {}", curr_frm_.id_);
         // if tracking is failed within init_retry_threshold_time_ sec after initialization, reset the system
         if (!mapper_->is_paused() && curr_frm_.timestamp_ - initializer_.get_initial_frame_timestamp() < init_retry_threshold_time_) {
             spdlog::info("tracking lost within {} sec after initialization", init_retry_threshold_time_);
+            const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+            diag.record_track_time_ms(elapsed_ms);
             reset();
             return nullptr;
         }
@@ -183,6 +195,9 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
         last_frm_ = curr_frm_;
     }
     SPDLOG_TRACE("tracking_module: finish tracking");
+
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    diag.record_track_time_ms(elapsed_ms);
 
     return cam_pose_wc;
 }

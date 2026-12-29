@@ -5,6 +5,7 @@
 #include "stella_vslam/optimize/terminate_action.h"
 #include "stella_vslam/optimize/internal/se3/pose_opt_edge_wrapper.h"
 #include "stella_vslam/util/converter.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 #include <vector>
 #include <mutex>
@@ -166,6 +167,11 @@ unsigned int pose_optimizer_g2o::optimize(const Mat44_t& cam_pose_cw, const data
     }
 
     delete terminateAction;
+
+    auto& diag = util::diagnostic_counters::instance();
+    diag.pose_opt_calls.fetch_add(1, std::memory_order_relaxed);
+    diag.pose_opt_init_obs.fetch_add(num_init_obs, std::memory_order_relaxed);
+    diag.pose_opt_bad_obs.fetch_add(num_bad_obs, std::memory_order_relaxed);
 
     // 5. Update the information
 

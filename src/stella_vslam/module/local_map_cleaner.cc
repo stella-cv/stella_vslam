@@ -2,6 +2,7 @@
 #include "stella_vslam/data/landmark.h"
 #include "stella_vslam/data/map_database.h"
 #include "stella_vslam/module/local_map_cleaner.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 namespace stella_vslam {
 namespace module {
@@ -115,6 +116,10 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
                 }
             }
         }
+    }
+
+    if (num_removed > 0) {
+        util::diagnostic_counters::instance().cleaner_redundant_kfs_erased.fetch_add(num_removed, std::memory_order_relaxed);
     }
 
     return num_removed;

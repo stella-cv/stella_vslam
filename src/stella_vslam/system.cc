@@ -9,6 +9,7 @@
 #include "stella_vslam/data/frame_observation.h"
 #include "stella_vslam/data/orb_params_database.h"
 #include "stella_vslam/data/map_database.h"
+#include "stella_vslam/data/landmark.h"
 #include "stella_vslam/data/bow_database.h"
 #include "stella_vslam/data/bow_vocabulary.h"
 #include "stella_vslam/data/marker2d.h"
@@ -27,6 +28,7 @@
 #include "stella_vslam/publish/map_publisher.h"
 #include "stella_vslam/publish/frame_publisher.h"
 #include "stella_vslam/util/converter.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 #include "stella_vslam/util/image_converter.h"
 #include "stella_vslam/util/yaml.h"
 
@@ -210,6 +212,7 @@ void system::print_info() {
 
 void system::startup(const bool need_initialize) {
     spdlog::info("startup SLAM system");
+    util::diagnostic_counters::instance().reset();
     system_is_running_ = true;
 
     if (!need_initialize) {
@@ -240,6 +243,18 @@ void system::shutdown() {
     if (global_optimization_thread_) {
         global_optimization_thread_->join();
     }
+
+    // Log diagnostic counters and tracking summary
+    const auto all_keyfrms = map_db_->get_all_keyframes();
+    const auto all_lms = map_db_->get_all_landmarks();
+    uint64_t total_obs = 0;
+    for (const auto& lm : all_lms) {
+        if (lm) {
+            total_obs += lm->num_observations();
+        }
+    }
+    const double mean_track_length = all_lms.empty() ? 0.0 : (static_cast<double>(total_obs) / static_cast<double>(all_lms.size()));
+    util::diagnostic_counters::instance().log_summary(all_keyfrms.size(), all_lms.size(), mean_track_length);
 
     spdlog::info("shutdown SLAM system");
     system_is_running_ = false;
