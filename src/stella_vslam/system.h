@@ -33,7 +33,7 @@ class bow_database;
 } // namespace data
 
 namespace feature {
-class orb_extractor;
+class extractor_base;
 struct orb_params;
 } // namespace feature
 
@@ -239,13 +239,13 @@ private:
     //! global optimization thread
     std::unique_ptr<std::thread> global_optimization_thread_ = nullptr;
 
-    // ORB extractors
-    //! ORB extractor for left/monocular image
-    feature::orb_extractor* extractor_left_ = nullptr;
-    //! ORB extractor for right image
-    feature::orb_extractor* extractor_right_ = nullptr;
-    //! ORB extractor only when used in initializing
-    feature::orb_extractor* ini_extractor_left_ = nullptr;
+    // feature extractors
+    //! feature extractor for left/monocular image
+    feature::extractor_base* extractor_left_ = nullptr;
+    //! feature extractor for right image
+    feature::extractor_base* extractor_right_ = nullptr;
+    //! feature extractor only when used in initializing
+    feature::extractor_base* ini_extractor_left_ = nullptr;
 
     //! number of columns of grid to accelerate reprojection matching
     unsigned int num_grid_cols_ = 64;

@@ -1,7 +1,7 @@
 #ifndef STELLA_VSLAM_FEATURE_ORB_EXTRACTOR_H
 #define STELLA_VSLAM_FEATURE_ORB_EXTRACTOR_H
 
-#include "stella_vslam/feature/orb_params.h"
+#include "stella_vslam/feature/extractor_base.h"
 #include "stella_vslam/feature/orb_impl.h"
 
 #include <opencv2/core/mat.hpp>
@@ -17,42 +17,6 @@
 
 namespace stella_vslam {
 namespace feature {
-
-enum class descriptor_type {
-    ORB,
-    HASH_SIFT,
-    LIFTFEAT
-};
-
-inline descriptor_type descriptor_type_from_string(const std::string& desc_type_str) {
-    if (desc_type_str == "ORB") {
-        return descriptor_type::ORB;
-    }
-    else if (desc_type_str == "HASH_SIFT" || desc_type_str == "HashSIFT") {
-        return descriptor_type::HASH_SIFT;
-    }
-    else if (desc_type_str == "LIFTFEAT" || desc_type_str == "LiftFeat") {
-        return descriptor_type::LIFTFEAT;
-    }
-    else {
-        throw std::runtime_error("Invalid descriptor_type");
-    }
-}
-
-inline std::string descriptor_type_to_string(descriptor_type desc_type) {
-    if (desc_type == descriptor_type::ORB) {
-        return "ORB";
-    }
-    else if (desc_type == descriptor_type::HASH_SIFT) {
-        return "HashSIFT";
-    }
-    else if (desc_type == descriptor_type::LIFTFEAT) {
-        return "LIFTFEAT";
-    }
-    else {
-        throw std::runtime_error("Invalid descriptor_type");
-    }
-}
 
 struct liftfeat_params {
     liftfeat_params() = default;
@@ -76,7 +40,7 @@ struct liftfeat_params {
     static liftfeat_params from_yaml(const YAML::Node& preprocessing_yaml);
 };
 
-class orb_extractor {
+class orb_extractor : public extractor_base {
 public:
     orb_extractor() = delete;
 
@@ -95,36 +59,20 @@ public:
                   const liftfeat_params& liftfeat_params);
 
     //! Destructor
-    virtual ~orb_extractor() = default;
+    ~orb_extractor() override = default;
 
     //! Extract keypoints and each descriptor of them
     void extract(const cv::_InputArray& in_image, const cv::_InputArray& in_image_mask,
-                 std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
+                 std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) override;
 
-    //! Compute per-level LiftFeat keypoint quotas
-    static std::vector<int> compute_liftfeat_level_quotas(const orb_params* orb_params,
-                                                          int max_keypoints,
-                                                          bool allocate_by_level);
-
-    //! parameters for ORB extraction
-    const orb_params* orb_params_;
-
-    //! A vector of keypoint area represents mask area
-    //! Each areas are denoted as form of [x_min / cols, x_max / cols, y_min / rows, y_max / rows]
-    std::vector<std::vector<float>> mask_rects_;
-
-    //! Image pyramid
-    std::vector<cv::Mat> image_pyramid_;
+    //! Get descriptor type
+    descriptor_type get_descriptor_type() const override {
+        return desc_type_;
+    }
 
 private:
     //! Calculate scale factors and sigmas
     void calc_scale_factors();
-
-    //! Create a mask matrix that constructed by rectangles
-    void create_rectangle_mask(const unsigned int cols, const unsigned int rows);
-
-    //! Compute image pyramid
-    void compute_image_pyramid(const cv::Mat& image);
 
     //! Compute fast keypoints for cells in each image pyramid
     void compute_fast_keypoints(std::vector<std::vector<cv::KeyPoint>>& all_keypts, const cv::Mat& mask) const;
@@ -159,10 +107,6 @@ private:
 
     //! size of maximum ORB patch radius
     static constexpr unsigned int orb_patch_radius_ = 19;
-
-    //! rectangle mask has been already initialized or not
-    bool mask_is_initialized_ = false;
-    cv::Mat rect_mask_;
 
     descriptor_type desc_type_;
 
