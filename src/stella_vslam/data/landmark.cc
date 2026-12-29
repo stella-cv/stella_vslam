@@ -334,6 +334,10 @@ float landmark::get_max_valid_distance() const {
 }
 
 unsigned int landmark::predict_scale_level(const float cam_to_lm_dist, float num_scale_levels, float log_scale_factor) const {
+    if (num_scale_levels <= 1 || log_scale_factor <= 0.0f) {
+        return 0;
+    }
+
     float ratio;
     {
         std::lock_guard<std::mutex> lock(mtx_position_);
