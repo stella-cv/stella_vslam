@@ -67,7 +67,8 @@ public:
 
     //! Extract keypoints and descriptors
     virtual void extract(const cv::_InputArray& in_image, const cv::_InputArray& in_image_mask,
-                         std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors) = 0;
+                         std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors)
+        = 0;
 
     //! Get descriptor type
     virtual descriptor_type get_descriptor_type() const = 0;
