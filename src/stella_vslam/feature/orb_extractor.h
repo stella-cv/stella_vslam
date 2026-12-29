@@ -55,6 +55,18 @@ inline std::string descriptor_type_to_string(descriptor_type desc_type) {
 }
 
 struct liftfeat_params {
+    liftfeat_params() = default;
+    explicit liftfeat_params(const std::string& model_path,
+                             int nms_radius = 0,
+                             float conf_thresh = 0.015f,
+                             int max_keypoints = 4096,
+                             bool allocate_by_level = false)
+        : model_path_(model_path),
+          nms_radius_(nms_radius),
+          conf_thresh_(conf_thresh),
+          max_keypoints_(max_keypoints),
+          allocate_by_level_(allocate_by_level) {}
+
     std::string model_path_;
     int nms_radius_ = 0;
     float conf_thresh_ = 0.015f;

@@ -46,7 +46,7 @@ orb_extractor::orb_extractor(const orb_params* orb_params,
                              const std::vector<std::vector<float>>& mask_rects,
                              const std::string& onnx_model_path)
     : orb_extractor(orb_params, min_area, desc_type, mask_rects,
-                    liftfeat_params{onnx_model_path, 0, 0.015f, 4096, false}) {}
+                    liftfeat_params(onnx_model_path)) {}
 
 orb_extractor::orb_extractor(const orb_params* orb_params,
                              const unsigned int min_area,
