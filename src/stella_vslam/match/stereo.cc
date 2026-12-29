@@ -190,9 +190,14 @@ bool stereo::compute_subpixel_disparity(const cv::KeyPoint& keypt_left, const cv
     // Discard if computation of the patch movement is outside of the range
     constexpr int win_size = 5;
     constexpr int slide_width = 5;
+    const auto& left_img = left_image_pyramid_.at(keypt_left.octave);
+    const auto& right_img = right_image_pyramid_.at(keypt_left.octave);
     const int ini_x = scaled_x_right - slide_width - win_size;
     const int end_x = scaled_x_right + slide_width + win_size;
-    if (ini_x < 0 || right_image_pyramid_.at(keypt_left.octave).cols <= end_x) {
+    if (ini_x < 0 || right_img.cols <= end_x
+        || scaled_x_left - win_size < 0 || left_img.cols <= scaled_x_left + win_size
+        || scaled_y_left - win_size < 0 || left_img.rows <= scaled_y_left + win_size
+        || right_img.rows <= scaled_y_left + win_size) {
         return false;
     }
 

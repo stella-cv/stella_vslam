@@ -47,7 +47,7 @@ TEST(liftfeat_params, load_yaml_defaults_custom_and_fallback) {
 TEST(liftfeat_params, level_quota_allocation) {
     {
         const feature::orb_params params("l4", 1.2f, 4, 20, 7);
-        const auto quotas = feature::orb_extractor::compute_liftfeat_level_quotas(&params, 4096, false);
+        const auto quotas = feature::extractor_base::compute_level_quotas(&params, 4096, false);
         ASSERT_EQ(quotas.size(), 4u);
         for (int q : quotas) {
             EXPECT_EQ(q, 4096);
@@ -55,13 +55,13 @@ TEST(liftfeat_params, level_quota_allocation) {
     }
     {
         const feature::orb_params params("l1", 1.2f, 1, 20, 7);
-        const auto quotas = feature::orb_extractor::compute_liftfeat_level_quotas(&params, 4096, true);
+        const auto quotas = feature::extractor_base::compute_level_quotas(&params, 4096, true);
         ASSERT_EQ(quotas.size(), 1u);
         EXPECT_EQ(quotas[0], 4096);
     }
     {
         const feature::orb_params params("l4_alloc", 1.2f, 4, 20, 7);
-        const auto quotas = feature::orb_extractor::compute_liftfeat_level_quotas(&params, 4096, true);
+        const auto quotas = feature::extractor_base::compute_level_quotas(&params, 4096, true);
         ASSERT_EQ(quotas.size(), 4u);
         EXPECT_EQ(std::accumulate(quotas.begin(), quotas.end(), 0), 4096);
         EXPECT_GT(quotas[0], quotas[1]);
@@ -71,7 +71,7 @@ TEST(liftfeat_params, level_quota_allocation) {
     }
     {
         const feature::orb_params params("l4_tiny", 1.2f, 4, 20, 7);
-        const auto quotas = feature::orb_extractor::compute_liftfeat_level_quotas(&params, 2, true);
+        const auto quotas = feature::extractor_base::compute_level_quotas(&params, 2, true);
         ASSERT_EQ(quotas.size(), 4u);
         EXPECT_EQ(std::accumulate(quotas.begin(), quotas.end(), 0), 2);
         EXPECT_EQ(quotas[0], 2);
