@@ -385,32 +385,38 @@ void orb_extractor::extract_liftfeat(const cv::Mat& image, const cv::Mat& image_
     all_descs.reserve(orb_params_->num_levels_);
 
     for (unsigned int level = 0; level < orb_params_->num_levels_; ++level) {
-        // Scale down for higher pyramid levels
-        const float scale = 1.0f / orb_params_->scale_factors_.at(level);
-        cv::Mat scaled;
-        cv::resize(image_pyramid_.at(level), scaled, cv::Size(), scale, scale, cv::INTER_LINEAR);
-        liftfeat_extractor_->extract(scaled, image_mask, lift_keypts[level], all_descs.emplace_back());
+        // image_pyramid_.at(level) is already scaled by 1 / scale_factors_.at(level) in compute_image_pyramid()
+        cv::Mat descs_at_level;
+        liftfeat_extractor_->extract(image_pyramid_.at(level), image_mask, lift_keypts[level], descs_at_level);
+        if (!lift_keypts[level].empty() && !descs_at_level.empty()) {
+            all_descs.push_back(std::move(descs_at_level));
+        }
+        else {
+            lift_keypts[level].clear();
+        }
     }
 
     // Merge keypoints and descriptors across levels
     keypts.clear();
     unsigned int num_keypts = 0;
     for (unsigned int level = 0; level < orb_params_->num_levels_; ++level) {
-        // Scale coordinates back to base image size
-        const float inv_scale = orb_params_->inv_scale_factors_.at(level);
+        // Scale coordinates back to base image size and set pyramid level
+        const float scale_at_level = orb_params_->scale_factors_.at(level);
         for (auto& kp : lift_keypts[level]) {
-            kp.pt.x *= inv_scale;
-            kp.pt.y *= inv_scale;
+            kp.pt.x *= scale_at_level;
+            kp.pt.y *= scale_at_level;
+            kp.octave = level;
+            kp.size *= scale_at_level;
         }
         keypts.insert(keypts.end(), lift_keypts[level].begin(), lift_keypts[level].end());
         num_keypts += lift_keypts[level].size();
     }
 
-    if (num_keypts == 0) {
+    if (num_keypts == 0 || all_descs.empty()) {
         out_descriptors.release();
     }
     else {
-        cv::vconcat(all_descs, out_descriptors.getMatRef());
+        cv::vconcat(all_descs, out_descriptors);
     }
 }
 #endif
