@@ -1,18 +1,40 @@
 #include "stella_vslam/feature/orb_params.h"
 
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+#include <cmath>
 #include <iostream>
 
 namespace stella_vslam {
 namespace feature {
+
+namespace {
+
+float sanitize_scale_factor(const float scale_factor) {
+    if (!std::isfinite(scale_factor) || scale_factor <= 0.0f) {
+        spdlog::warn("orb_params: invalid scale_factor ({}), falling back to 1.2", scale_factor);
+        return 1.2f;
+    }
+    return scale_factor;
+}
+
+unsigned int sanitize_num_levels(const unsigned int num_levels) {
+    if (num_levels < 1) {
+        spdlog::warn("orb_params: invalid num_levels ({}), falling back to 1", num_levels);
+        return 1;
+    }
+    return num_levels;
+}
+
+} // namespace
 
 orb_params::orb_params(const std::string& name)
     : orb_params(name, 1.2, 8, 20, 7) {}
 
 orb_params::orb_params(const std::string& name, const float scale_factor, const unsigned int num_levels,
                        const unsigned int ini_fast_thr, const unsigned int min_fast_thr)
-    : name_(name), scale_factor_(scale_factor), log_scale_factor_(std::log(scale_factor)),
-      num_levels_(num_levels), ini_fast_thr_(ini_fast_thr), min_fast_thr_(min_fast_thr) {
+    : name_(name), scale_factor_(sanitize_scale_factor(scale_factor)), log_scale_factor_(std::log(scale_factor_)),
+      num_levels_(sanitize_num_levels(num_levels)), ini_fast_thr_(ini_fast_thr), min_fast_thr_(min_fast_thr) {
     scale_factors_ = calc_scale_factors(num_levels_, scale_factor_);
     inv_scale_factors_ = calc_inv_scale_factors(num_levels_, scale_factor_);
     level_sigma_sq_ = calc_level_sigma_sq(num_levels_, scale_factor_);
