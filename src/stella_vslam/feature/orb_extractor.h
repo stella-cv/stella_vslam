@@ -54,6 +54,28 @@ inline std::string descriptor_type_to_string(descriptor_type desc_type) {
     }
 }
 
+struct liftfeat_params {
+    liftfeat_params() = default;
+    explicit liftfeat_params(const std::string& model_path,
+                             int nms_radius = 0,
+                             float conf_thresh = 0.015f,
+                             int max_keypoints = 4096,
+                             bool allocate_by_level = false)
+        : model_path_(model_path),
+          nms_radius_(nms_radius),
+          conf_thresh_(conf_thresh),
+          max_keypoints_(max_keypoints),
+          allocate_by_level_(allocate_by_level) {}
+
+    std::string model_path_;
+    int nms_radius_ = 0;
+    float conf_thresh_ = 0.015f;
+    int max_keypoints_ = 4096;
+    bool allocate_by_level_ = false;
+
+    static liftfeat_params from_yaml(const YAML::Node& preprocessing_yaml);
+};
+
 class orb_extractor {
 public:
     orb_extractor() = delete;
@@ -65,12 +87,24 @@ public:
                   const std::vector<std::vector<float>>& mask_rects = {},
                   const std::string& onnx_model_path = "");
 
+    //! Constructor with explicit LiftFeat parameters
+    orb_extractor(const orb_params* orb_params,
+                  const unsigned int min_area,
+                  const descriptor_type desc_type,
+                  const std::vector<std::vector<float>>& mask_rects,
+                  const liftfeat_params& liftfeat_params);
+
     //! Destructor
     virtual ~orb_extractor() = default;
 
     //! Extract keypoints and each descriptor of them
     void extract(const cv::_InputArray& in_image, const cv::_InputArray& in_image_mask,
                  std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
+
+    //! Compute per-level LiftFeat keypoint quotas
+    static std::vector<int> compute_liftfeat_level_quotas(const orb_params* orb_params,
+                                                          int max_keypoints,
+                                                          bool allocate_by_level);
 
     //! parameters for ORB extraction
     const orb_params* orb_params_;
@@ -113,11 +147,11 @@ private:
     void compute_orb_descriptor(const cv::KeyPoint& keypt, const cv::Mat& image, uchar* desc) const;
 
     //! Extract keypoints and descriptors for ORB / HashSIFT
-    void extract_binary_descriptor(const cv::Mat& image, const cv::Mat& image_mask,
+    void extract_binary_descriptor(const cv::Mat& image_mask,
                                    std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
 
     //! Extract keypoints and descriptors for LiftFeat
-    void extract_liftfeat(const cv::Mat& image, const cv::Mat& image_mask,
+    void extract_liftfeat(const cv::Mat& image_mask,
                           std::vector<cv::KeyPoint>& keypts, const cv::_OutputArray& out_descriptors);
 
     //! Area of node occupied by one feature point
@@ -138,9 +172,9 @@ private:
     cv::Ptr<cv::cuda::HashSIFT> hash_sift_;
 #endif
 
+    liftfeat_params liftfeat_params_;
 #ifdef ONNXRUNTIME_ENABLED
     std::unique_ptr<liftfeat_extractor> liftfeat_extractor_;
-    std::string onnx_model_path_;
 #endif
 };
 

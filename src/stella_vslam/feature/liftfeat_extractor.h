@@ -19,9 +19,11 @@ public:
     //! @param model_path Path to ONNX model (onnx.data must be in same directory)
     //! @param conf_thresh Confidence threshold for keypoint detection
     //! @param max_keypoints Maximum number of keypoints to extract
+    //! @param nms_radius Non-maximum suppression radius (0 = disabled, 1 = 3x3, 2 = 5x5)
     liftfeat_extractor(const std::string& model_path,
                        float conf_thresh = 0.015f,
-                       int max_keypoints = 4096);
+                       int max_keypoints = 4096,
+                       int nms_radius = 0);
 
     virtual ~liftfeat_extractor();
 
@@ -30,9 +32,11 @@ public:
     //! @param in_image_mask Mask image (unused, empty matrix if not used)
     //! @param keypts Extracted keypoints (octave=0, size=31.0f, response=score)
     //! @param descriptors Output descriptors (CV_32F, Nx64)
+    //! @param max_keypoints_override Optional per-call max keypoints override (< 0 uses default max_keypoints_)
     //! @return Number of extracted keypoints (0 = no extraction)
     int extract(const cv::_InputArray& in_image, const cv::_InputArray& in_image_mask,
-                std::vector<cv::KeyPoint>& keypts, cv::Mat& descriptors);
+                std::vector<cv::KeyPoint>& keypts, cv::Mat& descriptors,
+                int max_keypoints_override = -1);
 
 private:
     //! ONNX Runtime related variables
@@ -52,10 +56,11 @@ private:
 
     float conf_thresh_;
     int max_keypoints_;
+    int nms_radius_;
 
-    //! Decode function: Softmax -> NMS -> GridSample -> L2 normalization
+    //! Decode function: Softmax -> optional NMS -> Top-K -> GridSample -> L2 normalization
     void decode_outputs(const float* score_map, const float* desc_map,
-                        int Hc, int Wc, int H, int W,
+                        int Hc, int Wc, int H, int W, int max_kpts,
                         std::vector<cv::KeyPoint>& keypts, cv::Mat& descriptors);
 };
 

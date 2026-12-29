@@ -21,20 +21,23 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                          const unsigned int top_n_covisibilities_to_search,
                          const float num_common_words_thr_ratio,
                          const unsigned int max_num_ransac_iter,
-                         const unsigned int max_num_local_keyfrms)
+                         const unsigned int max_num_local_keyfrms,
+                         const match::scale_distance_filter& scale_dist_filter)
     : min_num_bow_matches_(min_num_bow_matches), min_num_valid_obs_(min_num_valid_obs),
-      bow_matcher_(bow_match_lowe_ratio, false), proj_matcher_(proj_match_lowe_ratio, false),
+      bow_matcher_(bow_match_lowe_ratio, false), proj_matcher_(proj_match_lowe_ratio, false, scale_dist_filter),
       robust_matcher_(robust_match_lowe_ratio, false),
       pose_optimizer_(pose_optimizer), use_fixed_seed_(use_fixed_seed),
       search_neighbor_(search_neighbor),
       top_n_covisibilities_to_search_(top_n_covisibilities_to_search),
       num_common_words_thr_ratio_(num_common_words_thr_ratio),
       max_num_ransac_iter_(max_num_ransac_iter),
-      max_num_local_keyfrms_(max_num_local_keyfrms) {
+      max_num_local_keyfrms_(max_num_local_keyfrms),
+      scale_dist_filter_(scale_dist_filter) {
     spdlog::debug("CONSTRUCT: module::relocalizer");
 }
 
-relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node)
+relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node,
+                         const match::scale_distance_filter& scale_dist_filter)
     : relocalizer(pose_optimizer,
                   yaml_node["bow_match_lowe_ratio"].as<double>(0.75),
                   yaml_node["proj_match_lowe_ratio"].as<double>(0.9),
@@ -46,7 +49,8 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                   yaml_node["top_n_covisibilities_to_search"].as<unsigned int>(10),
                   yaml_node["num_common_words_thr_ratio"].as<float>(0.8f),
                   yaml_node["max_num_ransac_iter"].as<unsigned int>(30),
-                  yaml_node["max_num_local_keyfrms"].as<unsigned int>(60)) {
+                  yaml_node["max_num_local_keyfrms"].as<unsigned int>(60),
+                  scale_dist_filter) {
 }
 
 relocalizer::~relocalizer() {
@@ -342,7 +346,7 @@ bool relocalizer::refine_pose_by_local_map(data::frame& curr_frm,
             }
 
             // check the observability
-            if (curr_frm.can_observe(lm, 0.5, reproj, x_right, pred_scale_level)) {
+            if (curr_frm.can_observe(lm, 0.5, reproj, x_right, pred_scale_level, scale_dist_filter_)) {
                 lm_to_reproj[lm->id_] = reproj;
                 lm_to_x_right[lm->id_] = x_right;
                 lm_to_scale[lm->id_] = pred_scale_level;

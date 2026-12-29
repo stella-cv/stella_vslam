@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/match/base.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 
 #include <set>
 #include <memory>
@@ -20,8 +21,9 @@ namespace match {
 
 class projection final : public base {
 public:
-    explicit projection(const float lowe_ratio = 0.6, const bool check_orientation = true)
-        : base(lowe_ratio, check_orientation) {}
+    explicit projection(const float lowe_ratio = 0.6, const bool check_orientation = true,
+                        const scale_distance_filter& scale_dist_filter = scale_distance_filter())
+        : base(lowe_ratio, check_orientation), scale_dist_filter_(scale_dist_filter) {}
 
     ~projection() final = default;
 
@@ -59,6 +61,9 @@ public:
     //! matched_lms_in_keyfrm_1には，keyframe1の特徴点(index)と対応する，keyframe2で観測されている3次元点が記録される
     unsigned int match_keyframes_mutually(const std::shared_ptr<data::keyframe>& keyfrm_1, const std::shared_ptr<data::keyframe>& keyfrm_2, std::vector<std::shared_ptr<data::landmark>>& matched_lms_in_keyfrm_1,
                                           const float& s_12, const Mat33_t& rot_12, const Vec3_t& trans_12, const float margin) const;
+
+private:
+    const scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace match

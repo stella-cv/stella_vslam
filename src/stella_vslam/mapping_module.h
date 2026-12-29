@@ -3,6 +3,7 @@
 
 #include "stella_vslam/config.h"
 #include "stella_vslam/camera/base.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/local_map_cleaner.h"
 #include "stella_vslam/optimize/local_bundle_adjuster.h"
 #include "stella_vslam/data/bow_vocabulary_fwd.h"
@@ -33,7 +34,8 @@ class map_database;
 class mapping_module {
 public:
     //! Constructor
-    mapping_module(const YAML::Node& yaml_node, data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab);
+    mapping_module(const YAML::Node& yaml_node, data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab,
+                   const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
     //! Destructor
     ~mapping_module();
@@ -273,6 +275,12 @@ private:
     // The default inlier threshold value is 0.2 degree
     // (e.g. for the camera with width of 900-pixel and 90-degree FOV, 0.2 degree is equivalent to 2 pixel in the horizontal direction)
     float residual_rad_thr_ = 0.2 * M_PI / 180.0;
+
+    //! Scale ratio factor for two-view triangulation (< 0: legacy 2 * max(scale_factor), 0: disabled, > 0: explicit threshold)
+    float triangulate_scale_ratio_factor_ = -1.0f;
+
+    //! scale distance filter parameters
+    const match::scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace stella_vslam

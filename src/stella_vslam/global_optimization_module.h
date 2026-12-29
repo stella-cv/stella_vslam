@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/data/bow_vocabulary.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/type.h"
 #include "stella_vslam/module/loop_detector.h"
 #include "stella_vslam/module/loop_bundle_adjuster.h"
@@ -33,7 +34,8 @@ struct loop_closure_request {
 class global_optimization_module {
 public:
     //! Constructor
-    global_optimization_module(data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale);
+    global_optimization_module(data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale,
+                               const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
     //! Destructor
     ~global_optimization_module();
@@ -264,6 +266,9 @@ private:
     std::unique_ptr<std::thread> thread_for_loop_BA_ = nullptr;
 
     unsigned int thr_neighbor_keyframes_ = 15;
+
+    //! scale distance filter parameters
+    const match::scale_distance_filter scale_dist_filter_;
 };
 
 } // namespace stella_vslam

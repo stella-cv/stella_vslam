@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/data/frame.h"
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/initializer.h"
 #include "stella_vslam/module/relocalizer.h"
 #include "stella_vslam/module/keyframe_inserter.h"
@@ -47,7 +48,8 @@ public:
 
     //! Constructor
     tracking_module(const std::shared_ptr<config>& cfg, camera::base* camera, data::map_database* map_db,
-                    data::bow_vocabulary* bow_vocab, data::bow_database* bow_db);
+                    data::bow_vocabulary* bow_vocab, data::bow_database* bow_db,
+                    const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
 
     //! Destructor
     ~tracking_module();
@@ -136,6 +138,9 @@ public:
     //! margin for projection matcher
     float margin_local_map_projection_ = 5.0;
     float margin_local_map_projection_unstable_ = 20.0;
+
+    //! scale distance filter parameters
+    const match::scale_distance_filter scale_dist_filter_;
 
     //-----------------------------------------
     // variables

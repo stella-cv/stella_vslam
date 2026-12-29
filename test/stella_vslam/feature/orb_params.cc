@@ -69,3 +69,16 @@ TEST(orb_params, calc_inv_level_sigma_sq) {
         scale_factor_at_level = scale_factor * scale_factor_at_level;
     }
 }
+
+TEST(orb_params, invalid_base_values_fall_back_safely) {
+    const feature::orb_params p_zero_levels("zero_levels", 1.2f, 0, 20, 7);
+    EXPECT_EQ(p_zero_levels.num_levels_, 1u);
+    EXPECT_EQ(p_zero_levels.scale_factors_.size(), 1u);
+
+    const feature::orb_params p_zero_sf("zero_sf", 0.0f, 1, 20, 7);
+    EXPECT_FLOAT_EQ(p_zero_sf.scale_factor_, 1.2f);
+    EXPECT_TRUE(std::isfinite(p_zero_sf.log_scale_factor_));
+
+    const feature::orb_params p_neg_sf("neg_sf", -1.2f, 1, 20, 7);
+    EXPECT_FLOAT_EQ(p_neg_sf.scale_factor_, 1.2f);
+}

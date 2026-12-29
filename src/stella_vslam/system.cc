@@ -9,6 +9,7 @@
 #include "stella_vslam/data/frame_observation.h"
 #include "stella_vslam/data/orb_params_database.h"
 #include "stella_vslam/data/map_database.h"
+#include "stella_vslam/data/landmark.h"
 #include "stella_vslam/data/bow_database.h"
 #include "stella_vslam/data/bow_vocabulary.h"
 #include "stella_vslam/data/marker2d.h"
@@ -19,6 +20,7 @@
 #include "stella_vslam/marker_model/aruconano.h"
 #include "stella_vslam/marker_detector/aruconano.h"
 #endif // USE_ARUCO_NANO
+#include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/match/stereo.h"
 #include "stella_vslam/feature/orb_extractor.h"
 #include "stella_vslam/io/trajectory_io.h"
@@ -26,6 +28,7 @@
 #include "stella_vslam/publish/map_publisher.h"
 #include "stella_vslam/publish/frame_publisher.h"
 #include "stella_vslam/util/converter.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 #include "stella_vslam/util/image_converter.h"
 #include "stella_vslam/util/yaml.h"
 
@@ -78,13 +81,15 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
     auto map_format = system_params["map_format"].as<std::string>("msgpack");
     map_database_io_ = io::map_database_io_factory::create(map_format);
 
+    const auto scale_dist_filter = match::scale_distance_filter::from_yaml(system_params);
+
     // tracking module
-    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_);
+    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_, scale_dist_filter);
     // mapping module
-    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_);
+    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_, scale_dist_filter);
     // global optimization module
     if (bow_db_ && bow_vocab_) {
-        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular);
+        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular, scale_dist_filter);
     }
 
     // depthmap factor
@@ -98,15 +103,15 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
 
     const auto min_size = preprocessing_params["min_size"].as<unsigned int>(800);
 
-    // LiftFeat model path (optional, ignored if not LIFTFEAT)
-    std::string onnx_model_path;
+    // LiftFeat parameters (optional, ignored if not LIFTFEAT)
+    feature::liftfeat_params lf_params;
     if (desc_type == feature::descriptor_type::LIFTFEAT) {
-        onnx_model_path = preprocessing_params["onnx_model_path"].as<std::string>("liftfeat_core.onnx");
+        lf_params = feature::liftfeat_params::from_yaml(preprocessing_params);
     }
 
-    extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, onnx_model_path);
+    extractor_left_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
     if (camera_->setup_type_ == camera::setup_type_t::Stereo) {
-        extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, onnx_model_path);
+        extractor_right_ = new feature::orb_extractor(orb_params_, min_size, desc_type, mask_rectangles, lf_params);
     }
 
     num_grid_cols_ = preprocessing_params["num_grid_cols"].as<unsigned int>(64);
@@ -207,6 +212,7 @@ void system::print_info() {
 
 void system::startup(const bool need_initialize) {
     spdlog::info("startup SLAM system");
+    util::diagnostic_counters::instance().reset();
     system_is_running_ = true;
 
     if (!need_initialize) {
@@ -237,6 +243,18 @@ void system::shutdown() {
     if (global_optimization_thread_) {
         global_optimization_thread_->join();
     }
+
+    // Log diagnostic counters and tracking summary
+    const auto all_keyfrms = map_db_->get_all_keyframes();
+    const auto all_lms = map_db_->get_all_landmarks();
+    uint64_t total_obs = 0;
+    for (const auto& lm : all_lms) {
+        if (lm) {
+            total_obs += lm->num_observations();
+        }
+    }
+    const double mean_track_length = all_lms.empty() ? 0.0 : (static_cast<double>(total_obs) / static_cast<double>(all_lms.size()));
+    util::diagnostic_counters::instance().log_summary(all_keyfrms.size(), all_lms.size(), mean_track_length);
 
     spdlog::info("shutdown SLAM system");
     system_is_running_ = false;

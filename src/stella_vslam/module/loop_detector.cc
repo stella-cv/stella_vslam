@@ -16,7 +16,8 @@
 namespace stella_vslam {
 namespace module {
 
-loop_detector::loop_detector(data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale_in_Sim3_estimation)
+loop_detector::loop_detector(data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale_in_Sim3_estimation,
+                             const match::scale_distance_filter& scale_dist_filter)
     : bow_db_(bow_db), bow_vocab_(bow_vocab), transform_optimizer_(fix_scale_in_Sim3_estimation), pose_optimizer_(optimize::pose_optimizer_factory::create(yaml_node)),
       loop_detector_is_enabled_(yaml_node["enabled"].as<bool>(true)),
       fix_scale_in_Sim3_estimation_(fix_scale_in_Sim3_estimation),
@@ -29,7 +30,8 @@ loop_detector::loop_detector(data::bow_database* bow_db, data::bow_vocabulary* b
       num_optimized_inliers_thr_(yaml_node["num_optimized_inliers_thr"].as<unsigned int>(20)),
       top_n_covisibilities_to_search_(yaml_node["top_n_covisibilities_to_search"].as<unsigned int>(0)),
       use_fixed_seed_(yaml_node["use_fixed_seed"].as<bool>(false)),
-      num_common_words_thr_ratio_(yaml_node["num_common_words_thr_ratio"].as<float>(0.8f)) {
+      num_common_words_thr_ratio_(yaml_node["num_common_words_thr_ratio"].as<float>(0.8f)),
+      scale_dist_filter_(scale_dist_filter) {
     spdlog::debug("CONSTRUCT: loop_detector");
 }
 
@@ -252,7 +254,7 @@ bool loop_detector::validate_candidates_impl() {
     // then, acquire the extra 2D-3D matches
     // however, landmarks in `curr_match_lms_observed_in_cand_` are already matched with keypoints in the current keyframe,
     // thus they are excluded from the reprojection
-    match::projection projection_matcher(0.75);
+    match::projection projection_matcher(0.75, true, scale_dist_filter_);
     projection_matcher.match_by_Sim3_transform(cur_keyfrm_, Sim3_world_to_curr_, curr_match_lms_observed_in_cand_covis_,
                                                curr_match_lms_observed_in_cand_, 10);
 
@@ -365,7 +367,7 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std:
 
     match::robust robust_matcher(0.75, false);
     match::bow_tree bow_matcher(0.75, false);
-    match::projection projection_matcher(0.75, false);
+    match::projection projection_matcher(0.75, false, scale_dist_filter_);
 
     for (const auto& candidate : loop_candidates) {
         if (candidate->will_be_erased()) {

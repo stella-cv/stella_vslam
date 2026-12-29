@@ -6,6 +6,7 @@
 #include "stella_vslam/data/landmark.h"
 #include "stella_vslam/match/projection.h"
 #include "stella_vslam/util/angle.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 namespace stella_vslam {
 namespace match {
@@ -17,6 +18,7 @@ unsigned int projection::match_frame_and_landmarks(data::frame& frm,
                                                    std::unordered_map<unsigned int, unsigned int>& lm_to_scale,
                                                    const float margin) const {
     unsigned int num_matches = 0;
+    auto& diag = util::diagnostic_counters::instance();
 
     // Reproject the 3D points to the frame, then acquire the 2D-3D matches
     for (auto local_lm : local_landmarks) {
@@ -36,6 +38,7 @@ unsigned int projection::match_frame_and_landmarks(data::frame& frm,
                                                                margin * frm.orb_params_->scale_factors_.at(pred_scale_level),
                                                                min_level, max_level);
         if (indices_in_cell.empty()) {
+            diag.proj_rej_empty_cell.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -56,6 +59,7 @@ unsigned int projection::match_frame_and_landmarks(data::frame& frm,
             if (!frm.frm_obs_.stereo_x_right_.empty() && 0 < frm.frm_obs_.stereo_x_right_.at(idx)) {
                 const auto reproj_error = std::abs(lm_to_x_right.at(local_lm->id_) - frm.frm_obs_.stereo_x_right_.at(idx));
                 if (margin * frm.orb_params_->scale_factors_.at(pred_scale_level) < reproj_error) {
+                    diag.proj_rej_stereo_err.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
             }
@@ -80,12 +84,17 @@ unsigned int projection::match_frame_and_landmarks(data::frame& frm,
         if (best_hamm_dist <= HAMMING_DIST_THR_HIGH) {
             // Lowe's ratio test
             if (best_scale_level == second_best_scale_level && best_hamm_dist > lowe_ratio_ * second_best_hamm_dist) {
+                diag.proj_rej_lowe_ratio.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
 
             // Add the matching information
             frm.add_landmark(local_lm, best_idx);
             ++num_matches;
+            diag.proj_matched.fetch_add(1, std::memory_order_relaxed);
+        }
+        else {
+            diag.proj_rej_desc_thr_high.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -261,12 +270,7 @@ unsigned int projection::match_frame_and_keyframe(const Mat44_t& cam_pose_cw,
         // Check if it's within ORB scale levels
         const Vec3_t cam_to_lm_vec = pos_w - cam_center;
         const auto cam_to_lm_dist = cam_to_lm_vec.norm();
-        constexpr auto margin_far = 1.3;
-        constexpr auto margin_near = 1.0 / margin_far;
-        const auto max_cam_to_lm_dist = margin_far * lm->get_max_valid_distance();
-        const auto min_cam_to_lm_dist = margin_near * lm->get_min_valid_distance();
-
-        if (cam_to_lm_dist < min_cam_to_lm_dist || max_cam_to_lm_dist < cam_to_lm_dist) {
+        if (!scale_dist_filter_.is_inside(*lm, cam_to_lm_dist)) {
             continue;
         }
 
@@ -356,12 +360,7 @@ unsigned int projection::match_by_Sim3_transform(const std::shared_ptr<data::key
         // Check if it's within ORB scale levels
         const Vec3_t cam_to_lm_vec = pos_w - cam_center;
         const auto cam_to_lm_dist = cam_to_lm_vec.norm();
-        constexpr auto margin_far = 1.3;
-        constexpr auto margin_near = 1.0 / margin_far;
-        const auto max_cam_to_lm_dist = margin_far * lm->get_max_valid_distance();
-        const auto min_cam_to_lm_dist = margin_near * lm->get_min_valid_distance();
-
-        if (cam_to_lm_dist < min_cam_to_lm_dist || max_cam_to_lm_dist < cam_to_lm_dist) {
+        if (!scale_dist_filter_.is_inside(*lm, cam_to_lm_dist)) {
             continue;
         }
 
@@ -489,12 +488,7 @@ unsigned int projection::match_keyframes_mutually(const std::shared_ptr<data::ke
 
             // Check if it's within ORB scale levels
             const auto cam_to_lm_dist = pos_2.norm();
-            constexpr auto margin_far = 1.3;
-            constexpr auto margin_near = 1.0 / margin_far;
-            const auto max_cam_to_lm_dist = margin_far * lm->get_max_valid_distance();
-            const auto min_cam_to_lm_dist = margin_near * lm->get_min_valid_distance();
-
-            if (cam_to_lm_dist < min_cam_to_lm_dist || max_cam_to_lm_dist < cam_to_lm_dist) {
+            if (!scale_dist_filter_.is_inside(*lm, cam_to_lm_dist)) {
                 continue;
             }
 
@@ -568,12 +562,7 @@ unsigned int projection::match_keyframes_mutually(const std::shared_ptr<data::ke
 
             // Check if it's within ORB scale levels
             const auto cam_to_lm_dist = pos_1.norm();
-            constexpr auto margin_far = 1.3;
-            constexpr auto margin_near = 1.0 / margin_far;
-            const auto max_cam_to_lm_dist = margin_far * lm->get_max_valid_distance();
-            const auto min_cam_to_lm_dist = margin_near * lm->get_min_valid_distance();
-
-            if (cam_to_lm_dist < min_cam_to_lm_dist || max_cam_to_lm_dist < cam_to_lm_dist) {
+            if (!scale_dist_filter_.is_inside(*lm, cam_to_lm_dist)) {
                 continue;
             }
 

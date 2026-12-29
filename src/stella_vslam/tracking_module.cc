@@ -10,6 +10,7 @@
 #include "stella_vslam/match/projection.h"
 #include "stella_vslam/module/local_map_updater.h"
 #include "stella_vslam/optimize/pose_optimizer_factory.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 #include "stella_vslam/util/yaml.h"
 
 #include <chrono>
@@ -20,7 +21,8 @@
 namespace stella_vslam {
 
 tracking_module::tracking_module(const std::shared_ptr<config>& cfg, camera::base* camera, data::map_database* map_db,
-                                 data::bow_vocabulary* bow_vocab, data::bow_database* bow_db)
+                                 data::bow_vocabulary* bow_vocab, data::bow_database* bow_db,
+                                 const match::scale_distance_filter& scale_dist_filter)
     : camera_(camera),
       tracking_yaml_(util::yaml_optional_ref(cfg->yaml_node_, "Tracking")),
       reloc_distance_threshold_(tracking_yaml_["reloc_distance_threshold"].as<double>(0.2)),
@@ -32,11 +34,12 @@ tracking_module::tracking_module(const std::shared_ptr<config>& cfg, camera::bas
       max_num_local_keyfrms_(tracking_yaml_["max_num_local_keyfrms"].as<unsigned int>(60)),
       margin_local_map_projection_(tracking_yaml_["margin_local_map_projection"].as<float>(5.0)),
       margin_local_map_projection_unstable_(tracking_yaml_["margin_local_map_projection_unstable"].as<float>(20.0)),
+      scale_dist_filter_(scale_dist_filter),
       map_db_(map_db), bow_vocab_(bow_vocab), bow_db_(bow_db),
       initializer_(map_db, util::yaml_optional_ref(cfg->yaml_node_, "Initializer")),
       pose_optimizer_(optimize::pose_optimizer_factory::create(tracking_yaml_)),
       frame_tracker_(camera_, pose_optimizer_, 10, initializer_.get_use_fixed_seed(), tracking_yaml_["margin_last_frame_projection"].as<float>(20.0)),
-      relocalizer_(pose_optimizer_, util::yaml_optional_ref(cfg->yaml_node_, "Relocalizer")),
+      relocalizer_(pose_optimizer_, util::yaml_optional_ref(cfg->yaml_node_, "Relocalizer"), scale_dist_filter_),
       keyfrm_inserter_(util::yaml_optional_ref(cfg->yaml_node_, "KeyframeInserter")) {
     spdlog::debug("CONSTRUCT: tracking_module");
 }
@@ -131,6 +134,10 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
 
     curr_frm_ = curr_frm;
 
+    const auto t_start = std::chrono::steady_clock::now();
+    auto& diag = util::diagnostic_counters::instance();
+    diag.track_total_frames.fetch_add(1, std::memory_order_relaxed);
+
     bool succeeded = false;
     if (tracking_state_ == tracker_state_t::Initializing) {
         succeeded = initialize();
@@ -143,6 +150,10 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
         unsigned int num_reliable_lms = 0;
         const unsigned int min_num_obs_thr = (3 <= map_db_->get_num_keyframes()) ? 3 : 2;
         succeeded = track(relocalization_is_needed, num_tracked_lms, num_reliable_lms, min_num_obs_thr);
+        if (succeeded) {
+            diag.track_succeeded_frames.fetch_add(1, std::memory_order_relaxed);
+            diag.track_sum_tracked_lms.fetch_add(num_tracked_lms, std::memory_order_relaxed);
+        }
 
         // check to insert the new keyframe derived from the current frame
         if (succeeded && !is_stopped_keyframe_insertion_ && new_keyframe_is_needed(num_tracked_lms, num_reliable_lms, min_num_obs_thr)) {
@@ -156,11 +167,14 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
     }
     else if (tracking_state_ == tracker_state_t::Tracking) {
         tracking_state_ = tracker_state_t::Lost;
+        diag.track_lost_count.fetch_add(1, std::memory_order_relaxed);
 
         spdlog::info("tracking lost: frame {}", curr_frm_.id_);
         // if tracking is failed within init_retry_threshold_time_ sec after initialization, reset the system
         if (!mapper_->is_paused() && curr_frm_.timestamp_ - initializer_.get_initial_frame_timestamp() < init_retry_threshold_time_) {
             spdlog::info("tracking lost within {} sec after initialization", init_retry_threshold_time_);
+            const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+            diag.record_track_time_ms(elapsed_ms);
             reset();
             return nullptr;
         }
@@ -181,6 +195,9 @@ std::shared_ptr<Mat44_t> tracking_module::feed_frame(data::frame curr_frm) {
         last_frm_ = curr_frm_;
     }
     SPDLOG_TRACE("tracking_module: finish tracking");
+
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    diag.record_track_time_ms(elapsed_ms);
 
     return cam_pose_wc;
 }
@@ -581,7 +598,7 @@ bool tracking_module::search_local_landmarks(unsigned int fixed_keyframe_id_thre
         }
 
         // check the observability
-        if (curr_frm_.can_observe(lm, 0.5, reproj, x_right, pred_scale_level)) {
+        if (curr_frm_.can_observe(lm, 0.5, reproj, x_right, pred_scale_level, scale_dist_filter_)) {
             lm_to_reproj[lm->id_] = reproj;
             lm_to_x_right[lm->id_] = x_right;
             lm_to_scale[lm->id_] = pred_scale_level;

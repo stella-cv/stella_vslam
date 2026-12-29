@@ -1,18 +1,19 @@
 #include "stella_vslam/data/keyframe.h"
 #include "stella_vslam/module/two_view_triangulator.h"
 #include "stella_vslam/solve/triangulator.h"
+#include "stella_vslam/util/diagnostic_counters.h"
 
 namespace stella_vslam {
 namespace module {
 
 two_view_triangulator::two_view_triangulator(const std::shared_ptr<data::keyframe>& keyfrm_1, const std::shared_ptr<data::keyframe>& keyfrm_2,
-                                             const float rays_parallax_deg_thr)
+                                             const float rays_parallax_deg_thr, const float scale_ratio_factor)
     : keyfrm_1_(keyfrm_1), keyfrm_2_(keyfrm_2),
       rot_1w_(keyfrm_1->get_rot_cw()), rot_w1_(rot_1w_.transpose()), trans_1w_(keyfrm_1->get_trans_cw()),
       cam_pose_1w_(keyfrm_1->get_pose_cw()), cam_center_1_(keyfrm_1->get_trans_wc()), camera_1_(keyfrm_1->camera_),
       rot_2w_(keyfrm_2->get_rot_cw()), rot_w2_(rot_2w_.transpose()), trans_2w_(keyfrm_2->get_trans_cw()),
       cam_pose_2w_(keyfrm_2->get_pose_cw()), cam_center_2_(keyfrm_2->get_trans_wc()), camera_2_(keyfrm_2->camera_),
-      ratio_factor_(2.0f * std::max(keyfrm_1->orb_params_->scale_factor_, keyfrm_2->orb_params_->scale_factor_)),
+      ratio_factor_((scale_ratio_factor >= 0.0f) ? scale_ratio_factor : (2.0f * std::max(keyfrm_1->orb_params_->scale_factor_, keyfrm_2->orb_params_->scale_factor_))),
       cos_rays_parallax_thr_(std::cos(rays_parallax_deg_thr * M_PI / 180.0)) {}
 
 bool two_view_triangulator::triangulate(const unsigned idx_1, const unsigned int idx_2, Vec3_t& pos_w) const {
@@ -51,6 +52,8 @@ bool two_view_triangulator::triangulate(const unsigned idx_1, const unsigned int
         // check if the parallax between the two cameras is larger than the stereo parallax
         || ((is_stereo_1 || is_stereo_2) && 0.0 < cos_rays_parallax && cos_rays_parallax < cos_stereo_parallax);
 
+    auto& diag = util::diagnostic_counters::instance();
+
     // triangulate
     if (triangulate_with_two_cameras) {
         pos_w = solve::triangulator::triangulate(ray_c_1, ray_c_2, cam_pose_1w_, cam_pose_2w_);
@@ -62,12 +65,14 @@ bool two_view_triangulator::triangulate(const unsigned idx_1, const unsigned int
         pos_w = keyfrm_2_->triangulate_stereo(idx_2);
     }
     else {
+        diag.tri_rej_low_parallax.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
     // check the triangulated point is located in front of the two cameras
     if (!check_depth_is_positive(pos_w, rot_1w_, trans_1w_, camera_1_)
         || !check_depth_is_positive(pos_w, rot_2w_, trans_2w_, camera_2_)) {
+        diag.tri_rej_neg_depth.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -76,16 +81,22 @@ bool two_view_triangulator::triangulate(const unsigned idx_1, const unsigned int
                                   keyfrm_1_->orb_params_->level_sigma_sq_.at(keypt_1.octave), is_stereo_1)
         || !check_reprojection_error(pos_w, rot_2w_, trans_2w_, camera_2_, keypt_2.pt, keypt_2_x_right,
                                      keyfrm_2_->orb_params_->level_sigma_sq_.at(keypt_2.octave), is_stereo_2)) {
+        diag.tri_rej_reproj_err.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
     // reject the point if the real scale factor and the predicted one are much different
+    double dist_ratio = 0.0;
     if (!check_scale_factors(pos_w,
                              keyfrm_1_->orb_params_->scale_factors_.at(keypt_1.octave),
-                             keyfrm_2_->orb_params_->scale_factors_.at(keypt_2.octave))) {
+                             keyfrm_2_->orb_params_->scale_factors_.at(keypt_2.octave),
+                             &dist_ratio)) {
+        diag.tri_rej_scale_ratio.fetch_add(1, std::memory_order_relaxed);
+        diag.record_tri_rej_dist_ratio(dist_ratio);
         return false;
     }
 
+    diag.tri_succeeded.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
