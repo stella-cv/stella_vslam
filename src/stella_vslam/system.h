@@ -201,6 +201,9 @@ private:
     //! Resume the mapping module and the global optimization module
     void resume_other_threads() const;
 
+    //! Return whether marker detection should run for the current frame
+    bool should_detect_markers();
+
     //! config
     const std::shared_ptr<config> cfg_;
     //! camera model
@@ -258,6 +261,10 @@ private:
 
     //! marker detector
     marker_detector::base* marker_detector_ = nullptr;
+    //! if true, run marker detection only while tracking_state_ == Initializing
+    bool detect_markers_only_for_init_ = false;
+    //! whether stopping marker detection after initialization has been logged
+    bool marker_detection_stopped_logged_ = false;
 
     //! frame publisher
     std::shared_ptr<publish::frame_publisher> frame_publisher_ = nullptr;

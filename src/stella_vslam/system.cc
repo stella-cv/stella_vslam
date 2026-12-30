@@ -167,6 +167,12 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
         }
     }
 
+    const auto marker_detector_params = util::yaml_optional_ref(cfg->yaml_node_, "MarkerDetector");
+    detect_markers_only_for_init_ = marker_detector_params["only_for_initialization"].as<bool>(false);
+    if (marker_detector_ && detect_markers_only_for_init_) {
+        spdlog::info("marker detection: enabled only for initialization");
+    }
+
     // connect modules each other
     tracker_->set_mapping_module(mapper_);
     mapper_->set_tracking_module(tracker_);
@@ -457,7 +463,7 @@ data::frame system::create_monocular_frame(const cv::Mat& img, const double time
 
     // Detect marker
     std::unordered_map<unsigned int, data::marker2d> markers_2d;
-    if (marker_detector_) {
+    if (should_detect_markers()) {
         cv::Mat img_gray = use_rgb ? img : img_for_extract;
         if (use_rgb) {
             util::convert_to_grayscale(img_gray, camera_->color_order_);
@@ -524,7 +530,7 @@ data::frame system::create_stereo_frame(const cv::Mat& left_img, const cv::Mat& 
 
     // Detect marker
     std::unordered_map<unsigned int, data::marker2d> markers_2d;
-    if (marker_detector_) {
+    if (should_detect_markers()) {
         marker_detector_->detect(img_gray, markers_2d);
     }
 
@@ -595,7 +601,7 @@ data::frame system::create_RGBD_frame(const cv::Mat& rgb_img, const cv::Mat& dep
 
     // Detect marker
     std::unordered_map<unsigned int, data::marker2d> markers_2d;
-    if (marker_detector_) {
+    if (should_detect_markers()) {
         cv::Mat img_gray = use_rgb ? rgb_img : img_for_extract;
         if (use_rgb) {
             util::convert_to_grayscale(img_gray, camera_->color_order_);
@@ -775,6 +781,24 @@ void system::resume_other_threads() const {
     if (mapper_) {
         mapper_->resume();
     }
+}
+
+bool system::should_detect_markers() {
+    if (!marker_detector_) {
+        return false;
+    }
+    if (!detect_markers_only_for_init_) {
+        return true;
+    }
+    if (tracker_->tracking_state_ == tracker_state_t::Initializing) {
+        marker_detection_stopped_logged_ = false;
+        return true;
+    }
+    if (!marker_detection_stopped_logged_) {
+        spdlog::info("marker detection stopped after initialization");
+        marker_detection_stopped_logged_ = true;
+    }
+    return false;
 }
 
 } // namespace stella_vslam
