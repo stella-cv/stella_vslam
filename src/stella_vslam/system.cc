@@ -315,7 +315,11 @@ bool system::load_map_database(const std::string& path) const {
     bool ok = map_database_io_->load(path, cam_db_, orb_params_db_, map_db_, bow_db_, bow_vocab_);
     auto keyfrms = map_db_->get_all_keyframes();
 
-    for (const auto& keyfrm : keyfrms) {
+#ifdef USE_OPENMP
+#pragma omp parallel for
+#endif
+    for (int64_t i = 0; i < static_cast<int64_t>(keyfrms.size()); ++i) {
+        auto& keyfrm = keyfrms[i];
         keyfrm->frm_obs_.num_grid_cols_ = num_grid_cols_;
         keyfrm->frm_obs_.num_grid_rows_ = num_grid_rows_;
         data::assign_keypoints_to_grid(keyfrm->camera_, keyfrm->frm_obs_.undist_keypts_, keyfrm->frm_obs_.keypt_indices_in_cells_,
