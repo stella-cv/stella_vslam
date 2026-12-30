@@ -98,6 +98,7 @@ bool global_optimization_module::loop_closure(const loop_closure_request& reques
         cur_keyfrm_ = map_db_->get_keyframe(curr_keyfrm_id);
         if (cur_keyfrm_ == nullptr) {
             spdlog::info("keyframe {} not found", curr_keyfrm_id);
+            finish_loop_closure_request();
             return false;
         }
         cur_keyfrm_->set_not_to_be_erased();
@@ -105,6 +106,8 @@ bool global_optimization_module::loop_closure(const loop_closure_request& reques
         auto candidate_keyfrm = map_db_->get_keyframe(candidate_keyfrm_id);
         if (candidate_keyfrm == nullptr) {
             spdlog::info("candidate keyframe {} not found", candidate_keyfrm_id);
+            cur_keyfrm_->set_to_be_erased();
+            finish_loop_closure_request();
             return false;
         }
         loop_detector_->add_loop_candidate(candidate_keyfrm);
@@ -114,6 +117,7 @@ bool global_optimization_module::loop_closure(const loop_closure_request& reques
             // could not find
             // allow the removal of the current keyframe
             cur_keyfrm_->set_to_be_erased();
+            finish_loop_closure_request();
             return false;
         }
     }
@@ -617,6 +621,11 @@ void global_optimization_module::terminate() {
 
 bool global_optimization_module::loop_BA_is_running() const {
     return loop_bundle_adjuster_->is_running();
+}
+
+bool global_optimization_module::is_loop_closure_running() const {
+    std::lock_guard<std::mutex> lock(mtx_loop_closure_request_);
+    return loop_closure_is_requested_ || loop_bundle_adjuster_->is_running();
 }
 
 void global_optimization_module::abort_loop_BA() {

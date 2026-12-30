@@ -421,6 +421,10 @@ bool system::loop_BA_is_running() const {
     return global_optimizer_ && global_optimizer_->loop_BA_is_running();
 }
 
+bool system::is_loop_closure_running() const {
+    return global_optimizer_ && global_optimizer_->is_loop_closure_running();
+}
+
 void system::abort_loop_BA() {
     if (global_optimizer_) {
         global_optimizer_->abort_loop_BA();

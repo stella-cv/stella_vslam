@@ -105,6 +105,9 @@ public:
     //! Check if loop BA is running or not
     bool loop_BA_is_running() const;
 
+    //! Check if loop closure request or loop BA is running
+    bool is_loop_closure_running() const;
+
     //! Abort the loop BA externally
     //! (NOTE: this function does not wait for abort)
     void abort_loop_BA();
