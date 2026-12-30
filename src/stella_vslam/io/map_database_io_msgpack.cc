@@ -10,7 +10,9 @@
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <fstream>
+#include <limits>
 
 namespace stella_vslam {
 namespace io {
@@ -57,25 +59,32 @@ bool map_database_io_msgpack::load(const std::string& path,
                                    data::bow_database* bow_db,
                                    data::bow_vocabulary* bow_vocab) {
     std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
-    assert(cam_db && orb_params_db && map_db && bow_db && bow_vocab);
+    assert(cam_db && orb_params_db && map_db);
 
     // load binary bytes
 
-    std::ifstream ifs(path, std::ios::in | std::ios::binary);
+    std::ifstream ifs(path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         spdlog::critical("cannot load the file at {}", path);
         return false;
     }
 
     spdlog::info("load the MessagePack file of database from {}", path);
-    std::vector<uint8_t> msgpack;
-    while (true) {
-        uint8_t buffer;
-        ifs.read(reinterpret_cast<char*>(&buffer), sizeof(uint8_t));
-        if (ifs.eof()) {
-            break;
-        }
-        msgpack.push_back(buffer);
+    const std::streampos end_pos = ifs.tellg();
+    if (end_pos <= 0) {
+        spdlog::critical("failed to determine non-empty file size of {}", path);
+        return false;
+    }
+    const std::streamoff file_size = end_pos;
+    if (static_cast<uint64_t>(file_size) > std::numeric_limits<size_t>::max()) {
+        spdlog::critical("file {} is too large to load into memory", path);
+        return false;
+    }
+    std::vector<uint8_t> msgpack(static_cast<size_t>(file_size));
+    if (!ifs.seekg(0, std::ios::beg)
+        || !ifs.read(reinterpret_cast<char*>(msgpack.data()), file_size)) {
+        spdlog::critical("failed to read the file at {}", path);
+        return false;
     }
     ifs.close();
 
@@ -96,9 +105,11 @@ bool map_database_io_msgpack::load(const std::string& path,
     map_db->next_landmark_id_ += json.at("landmark_next_id").get<unsigned int>();
 
     // update bow database
-    const auto keyfrms = map_db->get_all_keyframes();
-    for (const auto& keyfrm : keyfrms) {
-        bow_db->add_keyframe(keyfrm);
+    if (bow_db) {
+        const auto keyfrms = map_db->get_all_keyframes();
+        for (const auto& keyfrm : keyfrms) {
+            bow_db->add_keyframe(keyfrm);
+        }
     }
     return true;
 }

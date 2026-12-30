@@ -98,7 +98,9 @@ public:
             {"depths", "BLOB"},
             {"descs", "BLOB"},
             {"n_markers", "INTEGER"},
-            {"markers", "BLOB"}};
+            {"markers", "BLOB"},
+            {"desc_cols", "INTEGER"},
+            {"desc_type", "INTEGER"}};
     };
     bool bind_to_stmt(sqlite3* db, sqlite3_stmt* stmt) const;
 
