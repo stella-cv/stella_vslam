@@ -68,7 +68,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
         // and discard it if it is wider than the threshold value (60 degrees)
         const Vec3_t obs_mean_normal = lm->get_obs_mean_normal();
 
-        if (cam_to_lm_vec.dot(obs_mean_normal) < 0.5 * cam_to_lm_dist) {
+        if (cam_to_lm_vec.dot(obs_mean_normal) < min_viewing_cos_ * cam_to_lm_dist) {
             diag.fuse_rej_viewing_angle.fetch_add(1, std::memory_order_relaxed);
             continue;
         }

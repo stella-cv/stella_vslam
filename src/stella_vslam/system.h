@@ -119,6 +119,12 @@ public:
     //! Loop BA is running or not
     bool loop_BA_is_running() const;
 
+    //! Loop closure request, loop BA, or post-BA map refinement is currently running
+    bool is_loop_closure_running() const;
+
+    //! Run post-loop-closure map refinement (spatial bidirectional landmark fusion, covisibility rebuild, and optional final BA)
+    void refine_map();
+
     //! Abort the loop BA externally
     void abort_loop_BA();
 

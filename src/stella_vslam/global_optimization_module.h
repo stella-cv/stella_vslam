@@ -105,6 +105,12 @@ public:
     //! Check if loop BA is running or not
     bool loop_BA_is_running() const;
 
+    //! Check if loop closure request, loop BA, or post-BA refinement is running
+    bool is_loop_closure_running() const;
+
+    //! Run post-loop-closure map refinement (spatial bidirectional landmark fusion, covisibility rebuild, and optional final BA)
+    void refine_map();
+
     //! Abort the loop BA externally
     //! (NOTE: this function does not wait for abort)
     void abort_loop_BA();
@@ -137,8 +143,12 @@ private:
     void correct_covisibility_keyframes(const module::keyframe_Sim3_pairs_t& Sim3s_nw_after_correction) const;
 
     //! Detect and replace duplicated landmarks
-    void replace_duplicated_landmarks(const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
+    void replace_duplicated_landmarks(const std::shared_ptr<data::keyframe>& cand_keyfrm,
+                                      const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
                                       const module::keyframe_Sim3_pairs_t& Sim3s_nw_after_correction) const;
+
+    //! Internal implementation of post-BA spatial map refinement
+    void refine_map_impl();
 
     //! Extract the new connections which will be created AFTER loop correction
     std::map<std::shared_ptr<data::keyframe>, std::set<std::shared_ptr<data::keyframe>>> extract_new_connections(const std::vector<std::shared_ptr<data::keyframe>>& covisibilities) const;
@@ -268,6 +278,21 @@ private:
     std::unique_ptr<std::thread> thread_for_loop_BA_ = nullptr;
 
     unsigned int thr_neighbor_keyframes_ = 15;
+    unsigned int min_neighbor_keyframes_ = 0;
+    float fuse_margin_ = 4.0f;
+    float fuse_min_viewing_cos_ = 0.5f;
+    bool use_huber_kernel_ = false;
+
+    //! Post-BA map refinement settings
+    bool enable_post_ba_refinement_ = false;
+    double refine_max_spatial_dist_ = 5.0;
+    unsigned int refine_max_neighbors_per_kf_ = 10;
+    unsigned int refine_skip_shared_lms_thr_ = 100;
+    float refine_fuse_margin_ = 6.0f;
+    float refine_min_viewing_cos_ = 0.0f;
+    bool refine_run_final_ba_ = true;
+    unsigned int refine_final_ba_num_iter_ = 5;
+    std::atomic<bool> post_ba_refinement_running_{false};
 
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
