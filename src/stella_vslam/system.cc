@@ -425,6 +425,12 @@ bool system::is_loop_closure_running() const {
     return global_optimizer_ && global_optimizer_->is_loop_closure_running();
 }
 
+void system::refine_map() {
+    if (global_optimizer_) {
+        global_optimizer_->refine_map();
+    }
+}
+
 void system::abort_loop_BA() {
     if (global_optimizer_) {
         global_optimizer_->abort_loop_BA();

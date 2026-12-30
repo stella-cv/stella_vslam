@@ -3,11 +3,16 @@
 #include "stella_vslam/tracking_module.h"
 #include "stella_vslam/data/keyframe.h"
 #include "stella_vslam/data/landmark.h"
+#include "stella_vslam/data/marker.h"
 #include "stella_vslam/data/map_database.h"
 #include "stella_vslam/match/fuse.h"
+#include "stella_vslam/optimize/global_bundle_adjuster.h"
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/util/yaml.h"
 
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <spdlog/spdlog.h>
@@ -31,8 +36,19 @@ global_optimization_module::global_optimization_module(data::map_database* map_d
       min_neighbor_keyframes_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["min_neighbor_keyframes"].as<unsigned int>(0)),
       fuse_margin_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_margin"].as<float>(4.0f)),
       fuse_min_viewing_cos_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_min_viewing_cos"].as<float>(0.5f)),
+      use_huber_kernel_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["use_huber_kernel"].as<bool>(false)),
       scale_dist_filter_(scale_dist_filter),
       desc_dist_thrs_(desc_dist_thrs) {
+    const auto global_opt_node = util::yaml_optional_ref(yaml_node, "GlobalOptimizer");
+    const auto refine_node = util::yaml_optional_ref(global_opt_node, "post_ba_refinement");
+    enable_post_ba_refinement_ = refine_node["enabled"].as<bool>(false);
+    refine_max_spatial_dist_ = refine_node["max_spatial_dist"].as<double>(5.0);
+    refine_max_neighbors_per_kf_ = refine_node["max_neighbors_per_kf"].as<unsigned int>(10);
+    refine_skip_shared_lms_thr_ = refine_node["skip_shared_lms_thr"].as<unsigned int>(100);
+    refine_fuse_margin_ = refine_node["fuse_margin"].as<float>(6.0f);
+    refine_min_viewing_cos_ = refine_node["min_viewing_cos"].as<float>(0.0f);
+    refine_run_final_ba_ = refine_node["run_final_ba"].as<bool>(true);
+    refine_final_ba_num_iter_ = refine_node["final_ba_num_iter"].as<unsigned int>(5);
     spdlog::debug("CONSTRUCT: global_optimization_module");
 }
 
@@ -315,7 +331,17 @@ void global_optimization_module::correct_loop() {
         thread_for_loop_BA_.reset(nullptr);
     }
     SPDLOG_TRACE("global_optimization_module: launch loop BA");
-    thread_for_loop_BA_ = std::unique_ptr<std::thread>(new std::thread(&module::loop_bundle_adjuster::optimize, loop_bundle_adjuster_.get(), cur_keyfrm_));
+    const auto loop_keyfrm = cur_keyfrm_;
+    if (enable_post_ba_refinement_) {
+        post_ba_refinement_running_ = true;
+    }
+    thread_for_loop_BA_ = std::unique_ptr<std::thread>(new std::thread([this, loop_keyfrm]() {
+        loop_bundle_adjuster_->optimize(loop_keyfrm);
+        if (enable_post_ba_refinement_) {
+            refine_map_impl();
+            post_ba_refinement_running_ = false;
+        }
+    }));
 
     // 6. post-processing
 
@@ -721,7 +747,251 @@ bool global_optimization_module::loop_BA_is_running() const {
 
 bool global_optimization_module::is_loop_closure_running() const {
     std::lock_guard<std::mutex> lock(mtx_loop_closure_request_);
-    return loop_closure_is_requested_ || loop_bundle_adjuster_->is_running();
+    return loop_closure_is_requested_ || loop_bundle_adjuster_->is_running() || post_ba_refinement_running_.load();
+}
+
+void global_optimization_module::refine_map() {
+    while (loop_bundle_adjuster_->is_running()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (thread_for_loop_BA_) {
+        thread_for_loop_BA_->join();
+        thread_for_loop_BA_.reset(nullptr);
+    }
+    post_ba_refinement_running_ = true;
+    refine_map_impl();
+    post_ba_refinement_running_ = false;
+}
+
+void global_optimization_module::refine_map_impl() {
+    spdlog::info("[REFINE_MAP] start post-LC spatial map refinement (max_dist={:.1f}m, max_nbrs={}, margin={:.1f}, min_cos={:.2f})",
+                 refine_max_spatial_dist_, refine_max_neighbors_per_kf_,
+                 refine_fuse_margin_, refine_min_viewing_cos_);
+
+    const bool was_mapper_paused = mapper_->is_paused();
+    if (!was_mapper_paused) {
+        auto future_pause = mapper_->async_pause();
+        future_pause.get();
+    }
+
+    uint64_t num_pairs_checked = 0;
+    uint64_t num_merged_dups = 0;
+    uint64_t num_new_obs = 0;
+    std::vector<std::shared_ptr<data::keyframe>> valid_keyfrms;
+
+    {
+        std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+        const auto all_keyfrms = map_db_->get_all_keyframes();
+        valid_keyfrms.reserve(all_keyfrms.size());
+        for (const auto& kf : all_keyfrms) {
+            if (kf && !kf->will_be_erased()) {
+                valid_keyfrms.push_back(kf);
+            }
+        }
+        std::sort(valid_keyfrms.begin(), valid_keyfrms.end(),
+                  [](const std::shared_ptr<data::keyframe>& a, const std::shared_ptr<data::keyframe>& b) {
+                      return a->id_ < b->id_;
+                  });
+
+        const size_t n = valid_keyfrms.size();
+        if (n < 2) {
+            if (!was_mapper_paused) {
+                mapper_->resume();
+            }
+            return;
+        }
+
+        // Build 3D spatial voxel hash grid
+        const double cell_size = std::max(0.5, refine_max_spatial_dist_);
+        const double max_dist_sq = refine_max_spatial_dist_ * refine_max_spatial_dist_;
+        auto voxel_key = [](int64_t gx, int64_t gy, int64_t gz) -> uint64_t {
+            return (static_cast<uint64_t>(gx) * 73856093ULL)
+                   ^ (static_cast<uint64_t>(gy) * 19349663ULL)
+                   ^ (static_cast<uint64_t>(gz) * 83492791ULL);
+        };
+
+        std::vector<Vec3_t> positions(n);
+        std::unordered_map<uint64_t, std::vector<size_t>> grid;
+        grid.reserve(n * 2);
+        for (size_t i = 0; i < n; ++i) {
+            positions[i] = valid_keyfrms[i]->get_trans_wc();
+            const auto gx = static_cast<int64_t>(std::floor(positions[i].x() / cell_size));
+            const auto gy = static_cast<int64_t>(std::floor(positions[i].y() / cell_size));
+            const auto gz = static_cast<int64_t>(std::floor(positions[i].z() / cell_size));
+            grid[voxel_key(gx, gy, gz)].push_back(i);
+        }
+
+        // Collect spatially close, weakly-connected KF pairs (i < j)
+        std::vector<std::pair<size_t, size_t>> candidate_pairs;
+        for (size_t i = 0; i < n; ++i) {
+            const auto& kf_a = valid_keyfrms[i];
+            const auto gx0 = static_cast<int64_t>(std::floor(positions[i].x() / cell_size));
+            const auto gy0 = static_cast<int64_t>(std::floor(positions[i].y() / cell_size));
+            const auto gz0 = static_cast<int64_t>(std::floor(positions[i].z() / cell_size));
+
+            std::vector<std::pair<double, size_t>> local_nbrs;
+            for (int64_t dx = -1; dx <= 1; ++dx) {
+                for (int64_t dy = -1; dy <= 1; ++dy) {
+                    for (int64_t dz = -1; dz <= 1; ++dz) {
+                        const auto it = grid.find(voxel_key(gx0 + dx, gy0 + dy, gz0 + dz));
+                        if (it == grid.end()) {
+                            continue;
+                        }
+                        for (const size_t j : it->second) {
+                            if (j <= i) {
+                                continue;
+                            }
+                            const double d2 = (positions[j] - positions[i]).squaredNorm();
+                            if (d2 > max_dist_sq) {
+                                continue;
+                            }
+                            if (kf_a->graph_node_->get_num_shared_landmarks(valid_keyfrms[j]) >= refine_skip_shared_lms_thr_) {
+                                continue;
+                            }
+                            local_nbrs.emplace_back(d2, j);
+                        }
+                    }
+                }
+            }
+            if (local_nbrs.empty()) {
+                continue;
+            }
+            if (local_nbrs.size() > refine_max_neighbors_per_kf_) {
+                std::partial_sort(local_nbrs.begin(),
+                                  local_nbrs.begin() + refine_max_neighbors_per_kf_,
+                                  local_nbrs.end());
+                local_nbrs.resize(refine_max_neighbors_per_kf_);
+            }
+            for (const auto& d2_j : local_nbrs) {
+                candidate_pairs.emplace_back(i, d2_j.second);
+            }
+        }
+
+        // Bidirectional match::fuse across all spatially overlapping pairs
+        match::fuse fuse_matcher(0.8, scale_dist_filter_, desc_dist_thrs_, refine_min_viewing_cos_);
+        nondeterministic::unordered_map<std::shared_ptr<data::landmark>, std::shared_ptr<data::landmark>> replaced_lms;
+
+        auto resolve_lm = [&replaced_lms](std::shared_ptr<data::landmark> lm) {
+            while (lm && replaced_lms.count(lm)) {
+                lm = replaced_lms[lm];
+            }
+            return lm;
+        };
+
+        auto fuse_one_direction = [&](const std::shared_ptr<data::keyframe>& src_kf,
+                                      const std::shared_ptr<data::keyframe>& tgt_kf) {
+            const auto src_lms = src_kf->get_landmarks();
+            std::unordered_map<std::shared_ptr<data::landmark>, std::shared_ptr<data::landmark>> duplicated_lms;
+            std::unordered_map<unsigned int, std::shared_ptr<data::landmark>> new_connections;
+            const Mat33_t rot_cw = tgt_kf->get_rot_cw();
+            const Vec3_t trans_cw = tgt_kf->get_trans_cw();
+            fuse_matcher.detect_duplication(tgt_kf, rot_cw, trans_cw, src_lms,
+                                            refine_fuse_margin_, duplicated_lms, new_connections, false);
+
+            for (const auto& idx_lm : new_connections) {
+                const unsigned int idx = idx_lm.first;
+                auto lm = resolve_lm(idx_lm.second);
+                if (!lm || lm->will_be_erased() || tgt_kf->get_landmark(idx) || lm->is_observed_in_keyframe(tgt_kf)) {
+                    continue;
+                }
+                lm->connect_to_keyframe(tgt_kf, idx);
+                if (!lm->has_valid_prediction_parameters()) {
+                    lm->update_mean_normal_and_obs_scale_variance();
+                }
+                if (!lm->has_representative_descriptor()) {
+                    lm->compute_descriptor();
+                }
+                ++num_new_obs;
+            }
+            for (const auto& lm_pair : duplicated_lms) {
+                auto lm_drop = resolve_lm(lm_pair.first);
+                auto lm_keep = resolve_lm(lm_pair.second);
+                if (!lm_drop || !lm_keep || lm_drop->will_be_erased() || lm_keep->will_be_erased() || lm_drop->id_ == lm_keep->id_) {
+                    continue;
+                }
+                if (lm_drop->num_observations() > lm_keep->num_observations()) {
+                    std::swap(lm_drop, lm_keep);
+                }
+                replaced_lms[lm_drop] = lm_keep;
+                lm_drop->replace(lm_keep, map_db_);
+                if (!lm_keep->has_valid_prediction_parameters()) {
+                    lm_keep->update_mean_normal_and_obs_scale_variance();
+                }
+                if (!lm_keep->has_representative_descriptor()) {
+                    lm_keep->compute_descriptor();
+                }
+                ++num_merged_dups;
+            }
+        };
+
+        for (const auto& p : candidate_pairs) {
+            const auto& kf_a = valid_keyfrms[p.first];
+            const auto& kf_b = valid_keyfrms[p.second];
+            fuse_one_direction(kf_a, kf_b);
+            fuse_one_direction(kf_b, kf_a);
+            ++num_pairs_checked;
+        }
+
+        // Rebuild covisibility connections across the entire map
+        for (const auto& kf : valid_keyfrms) {
+            kf->graph_node_->update_connections(map_db_->get_min_num_shared_lms());
+        }
+
+        if (tracker_ && !replaced_lms.empty()) {
+            tracker_->replace_landmarks_in_last_frm(replaced_lms);
+        }
+    }
+
+    spdlog::info("[REFINE_MAP] checked {} spatial KF pairs: merged {} duplicate LMs, added {} new observations",
+                 num_pairs_checked, num_merged_dups, num_new_obs);
+
+    // Optional lightweight final Global BA to jointly refine fused landmarks and poses
+    if (refine_run_final_ba_ && refine_final_ba_num_iter_ > 0 && (num_merged_dups > 0 || num_new_obs > 0) && !valid_keyfrms.empty()) {
+        spdlog::info("[REFINE_MAP] start final global BA ({} iters)", refine_final_ba_num_iter_);
+        std::unordered_set<unsigned int> opt_kf_ids;
+        std::unordered_set<unsigned int> opt_lm_ids;
+        std::unordered_set<unsigned int> opt_mkr_ids;
+        eigen_alloc_unord_map<unsigned int, Vec3_t> lm_pos_after;
+        eigen_alloc_unord_map<unsigned int, Mat44_t> kf_pose_after;
+        eigen_alloc_unord_map<unsigned int, std::array<Vec3_t, 4>> mkr_pos_after;
+
+        const auto root_kf = valid_keyfrms.front()->graph_node_->get_spanning_root();
+        const auto global_BA = optimize::global_bundle_adjuster(refine_final_ba_num_iter_, use_huber_kernel_, false);
+        bool ok = global_BA.optimize(root_kf->graph_node_->get_keyframes_from_root(),
+                                     opt_kf_ids, opt_lm_ids, opt_mkr_ids,
+                                     lm_pos_after, kf_pose_after, mkr_pos_after);
+        if (ok) {
+            std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+            for (const auto& kf : valid_keyfrms) {
+                if (opt_kf_ids.count(kf->id_)) {
+                    kf->set_pose_cw(kf_pose_after.at(kf->id_));
+                }
+            }
+            const auto all_lms = map_db_->get_all_landmarks();
+            for (const auto& lm : all_lms) {
+                if (lm && !lm->will_be_erased() && opt_lm_ids.count(lm->id_)) {
+                    lm->set_pos_in_world(lm_pos_after.at(lm->id_));
+                    if (!lm->has_valid_prediction_parameters()) {
+                        lm->update_mean_normal_and_obs_scale_variance();
+                    }
+                }
+            }
+            for (const auto& mkr : map_db_->get_all_markers()) {
+                if (mkr && opt_mkr_ids.count(mkr->id_)) {
+                    const auto& new_corners = mkr_pos_after.at(mkr->id_);
+                    for (size_t c = 0; c < 4; ++c) {
+                        mkr->corners_pos_w_[c] = new_corners[c];
+                    }
+                }
+            }
+            spdlog::info("[REFINE_MAP] finish final global BA (optimized {} KFs, {} LMs)",
+                         opt_kf_ids.size(), opt_lm_ids.size());
+        }
+    }
+
+    if (!was_mapper_paused) {
+        mapper_->resume();
+    }
 }
 
 void global_optimization_module::abort_loop_BA() {
