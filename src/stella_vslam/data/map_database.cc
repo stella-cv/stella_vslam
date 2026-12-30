@@ -339,14 +339,21 @@ void map_database::from_json(camera_database* cam_db, orb_params_database* orb_p
 
     // Step 7. Update geometry
     spdlog::info("updating landmark geometry");
+    std::vector<std::shared_ptr<data::landmark>> loaded_lms;
+    loaded_lms.reserve(json_landmarks.size());
     for (const auto& json_id_landmark : json_landmarks.items()) {
         const auto landmark_id_in_storage = std::stoi(json_id_landmark.key());
         assert(0 <= landmark_id_in_storage);
         const auto landmark_id = landmark_id_in_storage + next_landmark_id_;
 
         assert(landmarks_.count(landmark_id));
-        const auto& lm = landmarks_.at(landmark_id);
-
+        loaded_lms.push_back(landmarks_.at(landmark_id));
+    }
+#ifdef USE_OPENMP
+#pragma omp parallel for
+#endif
+    for (int64_t i = 0; i < static_cast<int64_t>(loaded_lms.size()); ++i) {
+        const auto& lm = loaded_lms[i];
         if (!lm->has_valid_prediction_parameters()) {
             lm->update_mean_normal_and_obs_scale_variance();
         }
@@ -556,9 +563,16 @@ bool map_database::from_db(sqlite3* db,
     }
 
     spdlog::info("updating landmark geometry");
+    std::vector<std::shared_ptr<data::landmark>> loaded_lms;
+    loaded_lms.reserve(landmarks_.size());
     for (const auto& id_landmark : landmarks_) {
-        const auto lm = id_landmark.second;
-
+        loaded_lms.push_back(id_landmark.second);
+    }
+#ifdef USE_OPENMP
+#pragma omp parallel for
+#endif
+    for (int64_t i = 0; i < static_cast<int64_t>(loaded_lms.size()); ++i) {
+        const auto& lm = loaded_lms[i];
         if (!lm->has_valid_prediction_parameters()) {
             lm->update_mean_normal_and_obs_scale_variance();
         }
@@ -582,7 +596,8 @@ bool map_database::load_keyframes_from_db(sqlite3* db,
     std::vector<std::shared_ptr<data::keyframe>> loaded_keyframes;
     int ret = SQLITE_ERROR;
     while ((ret = sqlite3_step(stmt)) == SQLITE_ROW) {
-        auto keyfrm = data::keyframe::from_stmt(stmt, cam_db, orb_params_db, bow_vocab, next_keyframe_id_);
+        // Defer BoW computation to run in parallel after reading all rows
+        auto keyfrm = data::keyframe::from_stmt(stmt, cam_db, orb_params_db, nullptr, next_keyframe_id_);
         if (!keyfrm) {
             sqlite3_finalize(stmt);
             return false;
@@ -593,6 +608,28 @@ bool map_database::load_keyframes_from_db(sqlite3* db,
     sqlite3_finalize(stmt);
     if (ret != SQLITE_DONE) {
         return false;
+    }
+
+    if (bow_vocab && !loaded_keyframes.empty()) {
+        spdlog::info("computing BoW for {} keyframes", loaded_keyframes.size());
+        // Warm up vocabulary on the first non-empty keyframe before OpenMP (FBoW lazily initializes cpu_info)
+        int64_t warmup_idx = -1;
+        for (int64_t i = 0; i < static_cast<int64_t>(loaded_keyframes.size()); ++i) {
+            if (!loaded_keyframes[i]->frm_obs_.descriptors_.empty()) {
+                loaded_keyframes[i]->compute_bow(bow_vocab);
+                warmup_idx = i;
+                break;
+            }
+        }
+#ifdef USE_OPENMP
+#pragma omp parallel for
+#endif
+        for (int64_t i = 0; i < static_cast<int64_t>(loaded_keyframes.size()); ++i) {
+            if (i == warmup_idx) {
+                continue;
+            }
+            loaded_keyframes[i]->compute_bow(bow_vocab);
+        }
     }
 
     for (const auto& keyfrm : loaded_keyframes) {
