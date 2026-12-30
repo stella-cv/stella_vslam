@@ -22,22 +22,25 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                          const float num_common_words_thr_ratio,
                          const unsigned int max_num_ransac_iter,
                          const unsigned int max_num_local_keyfrms,
-                         const match::scale_distance_filter& scale_dist_filter)
+                         const match::scale_distance_filter& scale_dist_filter,
+                         const match::distance_thresholds& desc_dist_thrs)
     : min_num_bow_matches_(min_num_bow_matches), min_num_valid_obs_(min_num_valid_obs),
-      bow_matcher_(bow_match_lowe_ratio, false), proj_matcher_(proj_match_lowe_ratio, false, scale_dist_filter),
-      robust_matcher_(robust_match_lowe_ratio, false),
+      bow_matcher_(bow_match_lowe_ratio, false, desc_dist_thrs), proj_matcher_(proj_match_lowe_ratio, false, scale_dist_filter, desc_dist_thrs),
+      robust_matcher_(robust_match_lowe_ratio, false, desc_dist_thrs),
       pose_optimizer_(pose_optimizer), use_fixed_seed_(use_fixed_seed),
       search_neighbor_(search_neighbor),
       top_n_covisibilities_to_search_(top_n_covisibilities_to_search),
       num_common_words_thr_ratio_(num_common_words_thr_ratio),
       max_num_ransac_iter_(max_num_ransac_iter),
       max_num_local_keyfrms_(max_num_local_keyfrms),
-      scale_dist_filter_(scale_dist_filter) {
+      scale_dist_filter_(scale_dist_filter),
+      desc_dist_thrs_(desc_dist_thrs) {
     spdlog::debug("CONSTRUCT: module::relocalizer");
 }
 
 relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node,
-                         const match::scale_distance_filter& scale_dist_filter)
+                         const match::scale_distance_filter& scale_dist_filter,
+                         const match::distance_thresholds& desc_dist_thrs)
     : relocalizer(pose_optimizer,
                   yaml_node["bow_match_lowe_ratio"].as<double>(0.75),
                   yaml_node["proj_match_lowe_ratio"].as<double>(0.9),
@@ -50,7 +53,8 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                   yaml_node["num_common_words_thr_ratio"].as<float>(0.8f),
                   yaml_node["max_num_ransac_iter"].as<unsigned int>(30),
                   yaml_node["max_num_local_keyfrms"].as<unsigned int>(60),
-                  scale_dist_filter) {
+                  scale_dist_filter,
+                  desc_dist_thrs) {
 }
 
 relocalizer::~relocalizer() {
@@ -245,7 +249,7 @@ bool relocalizer::refine_pose(data::frame& curr_frm,
     auto num_valid_obs = already_found_landmarks.size();
 
     // Projection match based on the pre-optimized camera pose
-    auto num_found = proj_matcher_.match_frame_and_keyframe(curr_frm, candidate_keyfrm, already_found_landmarks, 10, 100);
+    auto num_found = proj_matcher_.match_frame_and_keyframe(curr_frm, candidate_keyfrm, already_found_landmarks, 10, desc_dist_thrs_.high);
     // Discard the candidate if the number of the inliers is less than the threshold
     if (num_valid_obs + num_found < min_num_valid_obs_) {
         spdlog::debug("Number of inliers ({}) < threshold ({}). candidate keyframe id is {}", num_valid_obs + num_found, min_num_valid_obs_, candidate_keyfrm->id_);
@@ -268,7 +272,7 @@ bool relocalizer::refine_pose(data::frame& curr_frm,
         already_found_landmarks1.insert(lm);
     }
     // Apply projection match again, then set the 2D-3D matches
-    auto num_additional = proj_matcher_.match_frame_and_keyframe(curr_frm, candidate_keyfrm, already_found_landmarks1, 3, 64);
+    auto num_additional = proj_matcher_.match_frame_and_keyframe(curr_frm, candidate_keyfrm, already_found_landmarks1, 3, desc_dist_thrs_.mid());
 
     // Discard if the number of the observations is less than the threshold
     if (num_valid_obs1 + num_additional < min_num_valid_obs_) {
@@ -360,7 +364,7 @@ bool relocalizer::refine_pose_by_local_map(data::frame& curr_frm,
         }
 
         // acquire more 2D-3D matches by projecting the local landmarks to the current frame
-        match::projection projection_matcher(0.8);
+        match::projection projection_matcher(0.8, true, scale_dist_filter_, desc_dist_thrs_);
         const float margin = margins[i];
         auto num_additional_matches = projection_matcher.match_frame_and_landmarks(curr_frm, local_landmarks, lm_to_reproj, lm_to_x_right, lm_to_scale, margin);
 

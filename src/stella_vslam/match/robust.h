@@ -19,8 +19,9 @@ namespace match {
 
 class robust final : public base {
 public:
-    explicit robust(const float lowe_ratio, const bool check_orientation)
-        : base(lowe_ratio, check_orientation) {}
+    explicit robust(const float lowe_ratio, const bool check_orientation,
+                    const distance_thresholds& dist_thrs = distance_thresholds())
+        : base(lowe_ratio, check_orientation, dist_thrs) {}
 
     ~robust() final = default;
 

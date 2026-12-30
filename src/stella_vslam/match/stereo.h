@@ -19,7 +19,8 @@ public:
            const std::vector<cv::KeyPoint>& keypts_left, const std::vector<cv::KeyPoint>& keypts_right,
            const cv::Mat& descs_left, const cv::Mat& descs_right,
            const std::vector<float>& scale_factors, const std::vector<float>& inv_scale_factors,
-           const float focal_x_baseline, const float true_baseline);
+           const float focal_x_baseline, const float true_baseline,
+           const distance_thresholds& dist_thrs = distance_thresholds());
 
     virtual ~stereo() = default;
 
@@ -95,8 +96,8 @@ private:
     //! maximum disparity
     const float max_disp_;
 
-    //! maximum hamming distance
-    static constexpr unsigned int hamm_dist_thr_ = (match::HAMMING_DIST_THR_HIGH + match::HAMMING_DIST_THR_LOW) / 2;
+    //! maximum descriptor distance
+    const unsigned int hamm_dist_thr_;
 };
 
 } // namespace match

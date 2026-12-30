@@ -81,7 +81,7 @@ unsigned int projection::match_frame_and_landmarks(data::frame& frm,
             }
         }
 
-        if (best_hamm_dist <= HAMMING_DIST_THR_HIGH) {
+        if (best_hamm_dist <= dist_thrs_.high) {
             // Lowe's ratio test
             if (best_scale_level == second_best_scale_level && best_hamm_dist > lowe_ratio_ * second_best_hamm_dist) {
                 diag.proj_rej_lowe_ratio.fetch_add(1, std::memory_order_relaxed);
@@ -203,7 +203,7 @@ unsigned int projection::match_current_and_last_frames(data::frame& curr_frm, co
             }
         }
 
-        if (HAMMING_DIST_THR_HIGH < best_hamm_dist) {
+        if (dist_thrs_.high < best_hamm_dist) {
             continue;
         }
 
@@ -403,7 +403,7 @@ unsigned int projection::match_by_Sim3_transform(const std::shared_ptr<data::key
             }
         }
 
-        if (HAMMING_DIST_THR_LOW < best_dist) {
+        if (dist_thrs_.low < best_dist) {
             continue;
         }
 
@@ -519,7 +519,7 @@ unsigned int projection::match_keyframes_mutually(const std::shared_ptr<data::ke
                 }
             }
 
-            if (best_hamm_dist <= HAMMING_DIST_THR_HIGH) {
+            if (best_hamm_dist <= dist_thrs_.high) {
                 matched_indices_2_in_keyfrm_1.at(idx_1) = best_idx_2;
             }
         }
@@ -593,7 +593,7 @@ unsigned int projection::match_keyframes_mutually(const std::shared_ptr<data::ke
                 }
             }
 
-            if (best_hamm_dist <= HAMMING_DIST_THR_HIGH) {
+            if (best_hamm_dist <= dist_thrs_.high) {
                 matched_indices_1_in_keyfrm_2.at(idx_2) = best_idx_1;
             }
         }

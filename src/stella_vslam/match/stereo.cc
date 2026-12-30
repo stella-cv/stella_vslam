@@ -9,13 +9,15 @@ stereo::stereo(const std::vector<cv::Mat>& left_image_pyramid, const std::vector
                const std::vector<cv::KeyPoint>& keypts_left, const std::vector<cv::KeyPoint>& keypts_right,
                const cv::Mat& descs_left, const cv::Mat& descs_right,
                const std::vector<float>& scale_factors, const std::vector<float>& inv_scale_factors,
-               const float focal_x_baseline, const float true_baseline)
+               const float focal_x_baseline, const float true_baseline,
+               const distance_thresholds& dist_thrs)
     : left_image_pyramid_(left_image_pyramid), right_image_pyramid_(right_image_pyramid),
       num_keypts_(keypts_left.size()), keypts_left_(keypts_left), keypts_right_(keypts_right),
       descs_left_(descs_left), descs_right_(descs_right),
       scale_factors_(scale_factors), inv_scale_factors_(inv_scale_factors),
       focal_x_baseline_(focal_x_baseline), true_baseline_(true_baseline),
-      min_disp_(0.0f), max_disp_(focal_x_baseline_ / true_baseline_) {}
+      min_disp_(0.0f), max_disp_(focal_x_baseline_ / true_baseline_),
+      hamm_dist_thr_(dist_thrs.stereo()) {}
 
 void stereo::compute(std::vector<float>& stereo_x_right, std::vector<float>& depths) const {
     // Save keypoint indices on the right image in each image row

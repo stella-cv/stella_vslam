@@ -4,6 +4,7 @@
 #include "stella_vslam/data/frame.h"
 #include "stella_vslam/initialize/base.h"
 #include "stella_vslam/data/bow_vocabulary_fwd.h"
+#include "stella_vslam/match/base.h"
 
 #include <memory>
 
@@ -33,7 +34,8 @@ public:
 
     //! Constructor
     initializer(data::map_database* map_db,
-                const YAML::Node& yaml_node);
+                const YAML::Node& yaml_node,
+                const match::distance_thresholds& desc_dist_thrs = match::distance_thresholds());
 
     //! Destructor
     ~initializer();
@@ -91,6 +93,8 @@ private:
     const float gain_threshold_;
     //! Verbosity (for g2o)
     const bool verbose_;
+
+    const match::distance_thresholds desc_dist_thrs_;
 
     //-----------------------------------------
     // for monocular camera model

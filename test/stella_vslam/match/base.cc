@@ -81,3 +81,17 @@ TEST(base, compute_descriptor_distance_float_3) {
     desc_2.at<float>(0, 1) = 1.0f;
     EXPECT_EQ(match::compute_descriptor_distance(desc_1, desc_2), 181);
 }
+
+TEST(base, distance_thresholds_defaults_and_custom) {
+    const match::distance_thresholds defaults;
+    EXPECT_EQ(defaults.low, match::HAMMING_DIST_THR_LOW);
+    EXPECT_EQ(defaults.high, match::HAMMING_DIST_THR_HIGH);
+    EXPECT_EQ(defaults.mid(), 64u);
+    EXPECT_EQ(defaults.stereo(), 75u);
+
+    const match::distance_thresholds custom(70, 130);
+    EXPECT_EQ(custom.low, 70u);
+    EXPECT_EQ(custom.high, 130u);
+    EXPECT_EQ(custom.mid(), 100u);
+    EXPECT_EQ(custom.stereo(), 100u);
+}

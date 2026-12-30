@@ -22,7 +22,8 @@ namespace stella_vslam {
 
 tracking_module::tracking_module(const std::shared_ptr<config>& cfg, camera::base* camera, data::map_database* map_db,
                                  data::bow_vocabulary* bow_vocab, data::bow_database* bow_db,
-                                 const match::scale_distance_filter& scale_dist_filter)
+                                 const match::scale_distance_filter& scale_dist_filter,
+                                 const match::distance_thresholds& desc_dist_thrs)
     : camera_(camera),
       tracking_yaml_(util::yaml_optional_ref(cfg->yaml_node_, "Tracking")),
       reloc_distance_threshold_(tracking_yaml_["reloc_distance_threshold"].as<double>(0.2)),
@@ -35,11 +36,12 @@ tracking_module::tracking_module(const std::shared_ptr<config>& cfg, camera::bas
       margin_local_map_projection_(tracking_yaml_["margin_local_map_projection"].as<float>(5.0)),
       margin_local_map_projection_unstable_(tracking_yaml_["margin_local_map_projection_unstable"].as<float>(20.0)),
       scale_dist_filter_(scale_dist_filter),
+      desc_dist_thrs_(desc_dist_thrs),
       map_db_(map_db), bow_vocab_(bow_vocab), bow_db_(bow_db),
-      initializer_(map_db, util::yaml_optional_ref(cfg->yaml_node_, "Initializer")),
+      initializer_(map_db, util::yaml_optional_ref(cfg->yaml_node_, "Initializer"), desc_dist_thrs_),
       pose_optimizer_(optimize::pose_optimizer_factory::create(tracking_yaml_)),
-      frame_tracker_(camera_, pose_optimizer_, 10, initializer_.get_use_fixed_seed(), tracking_yaml_["margin_last_frame_projection"].as<float>(20.0)),
-      relocalizer_(pose_optimizer_, util::yaml_optional_ref(cfg->yaml_node_, "Relocalizer"), scale_dist_filter_),
+      frame_tracker_(camera_, pose_optimizer_, 10, initializer_.get_use_fixed_seed(), tracking_yaml_["margin_last_frame_projection"].as<float>(20.0), desc_dist_thrs_),
+      relocalizer_(pose_optimizer_, util::yaml_optional_ref(cfg->yaml_node_, "Relocalizer"), scale_dist_filter_, desc_dist_thrs_),
       keyfrm_inserter_(util::yaml_optional_ref(cfg->yaml_node_, "KeyframeInserter")) {
     spdlog::debug("CONSTRUCT: tracking_module");
 }
@@ -616,7 +618,7 @@ bool tracking_module::search_local_landmarks(unsigned int fixed_keyframe_id_thre
     }
 
     // acquire more 2D-3D matches by projecting the local landmarks to the current frame
-    match::projection projection_matcher(0.8);
+    match::projection projection_matcher(0.8, true, scale_dist_filter_, desc_dist_thrs_);
     const float margin = (curr_frm_.id_ < last_reloc_frm_id_ + 2)
                              ? margin_local_map_projection_unstable_
                              : margin_local_map_projection_;

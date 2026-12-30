@@ -137,7 +137,7 @@ unsigned int fuse::detect_duplication(const std::shared_ptr<data::keyframe>& key
             }
         }
 
-        if (HAMMING_DIST_THR_LOW < best_dist) {
+        if (dist_thrs_.low < best_dist) {
             diag.fuse_rej_desc_thr_low.fetch_add(1, std::memory_order_relaxed);
             continue;
         }

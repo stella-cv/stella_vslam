@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/data/bow_vocabulary_fwd.h"
+#include "stella_vslam/match/base.h"
 
 #include <string>
 #include <thread>
@@ -200,6 +201,9 @@ private:
     //! Resume the mapping module and the global optimization module
     void resume_other_threads() const;
 
+    //! Return whether marker detection should run for the current frame
+    bool should_detect_markers();
+
     //! config
     const std::shared_ptr<config> cfg_;
     //! camera model
@@ -252,8 +256,15 @@ private:
     //! number of rows of grid to accelerate reprojection matching
     unsigned int num_grid_rows_ = 48;
 
+    //! descriptor distance thresholds for feature matchers
+    match::distance_thresholds desc_dist_thrs_;
+
     //! marker detector
     marker_detector::base* marker_detector_ = nullptr;
+    //! if true, run marker detection only while tracking_state_ == Initializing
+    bool detect_markers_only_for_init_ = false;
+    //! whether stopping marker detection after initialization has been logged
+    bool marker_detection_stopped_logged_ = false;
 
     //! frame publisher
     std::shared_ptr<publish::frame_publisher> frame_publisher_ = nullptr;
