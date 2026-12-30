@@ -8,6 +8,8 @@
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/util/yaml.h"
 
+#include <unordered_set>
+
 #include <spdlog/spdlog.h>
 
 namespace stella_vslam {
@@ -26,6 +28,9 @@ global_optimization_module::global_optimization_module(data::map_database* map_d
       map_db_(map_db),
       graph_optimizer_(new optimize::graph_optimizer(util::yaml_optional_ref(yaml_node, "GraphOptimizer"), fix_scale)),
       thr_neighbor_keyframes_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["thr_neighbor_keyframes"].as<unsigned int>(15)),
+      min_neighbor_keyframes_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["min_neighbor_keyframes"].as<unsigned int>(0)),
+      fuse_margin_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_margin"].as<float>(4.0f)),
+      fuse_min_viewing_cos_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_min_viewing_cos"].as<float>(0.5f)),
       scale_dist_filter_(scale_dist_filter),
       desc_dist_thrs_(desc_dist_thrs) {
     spdlog::debug("CONSTRUCT: global_optimization_module");
@@ -249,6 +254,9 @@ void global_optimization_module::correct_loop() {
     SPDLOG_TRACE("global_optimization_module: compute the Sim3 of the covisibilities of the current keyframe whose Sim3 is already estimated by the loop detector");
     // acquire the covisibilities of the current keyframe
     std::vector<std::shared_ptr<data::keyframe>> curr_neighbors = cur_keyfrm_->graph_node_->get_covisibilities_over_min_num_shared_lms(thr_neighbor_keyframes_);
+    if (min_neighbor_keyframes_ > 0 && curr_neighbors.size() < min_neighbor_keyframes_) {
+        curr_neighbors = cur_keyfrm_->graph_node_->get_top_n_covisibilities(min_neighbor_keyframes_);
+    }
     curr_neighbors.push_back(cur_keyfrm_);
 
     // Sim3 camera poses BEFORE loop correction
@@ -279,7 +287,7 @@ void global_optimization_module::correct_loop() {
 
     SPDLOG_TRACE("global_optimization_module: resolve duplications of landmarks caused by loop fusion");
     const auto curr_match_lms_observed_in_cand = loop_detector_->current_matched_landmarks_observed_in_candidate();
-    replace_duplicated_landmarks(curr_match_lms_observed_in_cand, Sim3s_nw_after_correction);
+    replace_duplicated_landmarks(final_candidate_keyfrm, curr_match_lms_observed_in_cand, Sim3s_nw_after_correction);
 
     // 3. extract the new connections created after loop fusion
 
@@ -405,7 +413,8 @@ void global_optimization_module::correct_covisibility_keyframes(const module::ke
     }
 }
 
-void global_optimization_module::replace_duplicated_landmarks(const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
+void global_optimization_module::replace_duplicated_landmarks(const std::shared_ptr<data::keyframe>& cand_keyfrm,
+                                                              const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
                                                               const module::keyframe_Sim3_pairs_t& Sim3s_nw_after_correction) const {
     nondeterministic::unordered_map<std::shared_ptr<data::landmark>, std::shared_ptr<data::landmark>> replaced_lms;
     // resolve duplications of landmarks between the current keyframe and the loop candidate
@@ -453,7 +462,7 @@ void global_optimization_module::replace_duplicated_landmarks(const std::vector<
 
     // resolve duplications of landmarks between the current keyframe and the candidates of the loop candidate
     auto curr_match_lms_observed_in_cand_covis = loop_detector_->current_matched_landmarks_observed_in_candidate_covisibilities();
-    match::fuse fuse_matcher(0.8, scale_dist_filter_, desc_dist_thrs_);
+    match::fuse fuse_matcher(0.8, scale_dist_filter_, desc_dist_thrs_, fuse_min_viewing_cos_);
     for (const auto& t : Sim3s_nw_after_correction) {
         auto neighbor = t.first;
         const Mat44_t Sim3_nw_after_correction = util::converter::to_eigen_mat(t.second);
@@ -467,13 +476,19 @@ void global_optimization_module::replace_duplicated_landmarks(const std::vector<
         const auto s_cw = std::sqrt(s_rot_cw.block<1, 3>(0, 0).dot(s_rot_cw.block<1, 3>(0, 0)));
         const Mat33_t rot_cw = s_rot_cw / s_cw;
         const Vec3_t trans_cw = Sim3_nw_after_correction.block<3, 1>(0, 3) / s_cw;
-        fuse_matcher.detect_duplication(neighbor, rot_cw, trans_cw, curr_match_lms_observed_in_cand_covis, 4.0, duplicated_lms_in_keyfrm, new_connections);
+        fuse_matcher.detect_duplication(neighbor, rot_cw, trans_cw, curr_match_lms_observed_in_cand_covis, fuse_margin_, duplicated_lms_in_keyfrm, new_connections);
 
         std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
 
         for (const auto& best_idx_lm : new_connections) {
             const auto& best_idx = best_idx_lm.first;
-            const auto& lm = best_idx_lm.second;
+            auto lm = best_idx_lm.second;
+            while (replaced_lms.count(lm)) {
+                lm = replaced_lms[lm];
+            }
+            if (!lm || lm->will_be_erased() || neighbor->get_landmark(best_idx) || lm->is_observed_in_keyframe(neighbor)) {
+                continue;
+            }
             lm->connect_to_keyframe(neighbor, best_idx);
             lm->update_mean_normal_and_obs_scale_variance();
             lm->compute_descriptor();
@@ -481,8 +496,17 @@ void global_optimization_module::replace_duplicated_landmarks(const std::vector<
 
         // if any landmark duplication is found, replace it
         for (const auto& lms_pair : duplicated_lms_in_keyfrm) {
-            const auto& lm_to_replace = lms_pair.first;
-            const auto& lm_in_neighbor = lms_pair.second;
+            auto lm_to_replace = lms_pair.first;
+            auto lm_in_neighbor = lms_pair.second;
+            while (replaced_lms.count(lm_to_replace)) {
+                lm_to_replace = replaced_lms[lm_to_replace];
+            }
+            while (replaced_lms.count(lm_in_neighbor)) {
+                lm_in_neighbor = replaced_lms[lm_in_neighbor];
+            }
+            if (!lm_to_replace || !lm_in_neighbor || lm_to_replace->will_be_erased() || lm_in_neighbor->will_be_erased()) {
+                continue;
+            }
             if (lm_to_replace->id_ != lm_in_neighbor->id_) {
                 replaced_lms[lm_to_replace] = lm_in_neighbor;
                 lm_to_replace->replace(lm_in_neighbor, map_db_);
@@ -495,6 +519,78 @@ void global_optimization_module::replace_duplicated_landmarks(const std::vector<
             }
         }
     }
+
+    // Bidirectional loop fusion (L-2): also project landmarks observed in curr_neighbors into cand_keyfrm & its covisibilities
+    if (cand_keyfrm) {
+        std::unordered_set<std::shared_ptr<data::landmark>> curr_neighbor_lms;
+        for (const auto& t : Sim3s_nw_after_correction) {
+            for (const auto& lm : t.first->get_landmarks()) {
+                if (lm && !lm->will_be_erased()) {
+                    curr_neighbor_lms.insert(lm);
+                }
+            }
+        }
+        auto cand_neighbors = cand_keyfrm->graph_node_->get_covisibilities_over_min_num_shared_lms(thr_neighbor_keyframes_);
+        if (min_neighbor_keyframes_ > 0 && cand_neighbors.size() < min_neighbor_keyframes_) {
+            cand_neighbors = cand_keyfrm->graph_node_->get_top_n_covisibilities(min_neighbor_keyframes_);
+        }
+        cand_neighbors.push_back(cand_keyfrm);
+
+        for (const auto& cand_ngh : cand_neighbors) {
+            if (!cand_ngh || cand_ngh->will_be_erased()) {
+                continue;
+            }
+            std::unordered_map<std::shared_ptr<data::landmark>, std::shared_ptr<data::landmark>> duplicated_lms_in_cand;
+            std::unordered_map<unsigned int, std::shared_ptr<data::landmark>> new_connections;
+            const Mat33_t rot_cw = cand_ngh->get_rot_cw();
+            const Vec3_t trans_cw = cand_ngh->get_trans_cw();
+            fuse_matcher.detect_duplication(cand_ngh, rot_cw, trans_cw, curr_neighbor_lms, fuse_margin_, duplicated_lms_in_cand, new_connections);
+
+            std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+            for (const auto& best_idx_lm : new_connections) {
+                const auto& best_idx = best_idx_lm.first;
+                auto lm = best_idx_lm.second;
+                while (replaced_lms.count(lm)) {
+                    lm = replaced_lms[lm];
+                }
+                if (!lm || lm->will_be_erased() || cand_ngh->get_landmark(best_idx) || lm->is_observed_in_keyframe(cand_ngh)) {
+                    continue;
+                }
+                lm->connect_to_keyframe(cand_ngh, best_idx);
+                if (!lm->has_valid_prediction_parameters()) {
+                    lm->update_mean_normal_and_obs_scale_variance();
+                }
+                if (!lm->has_representative_descriptor()) {
+                    lm->compute_descriptor();
+                }
+            }
+            for (const auto& lms_pair : duplicated_lms_in_cand) {
+                auto lm_a = lms_pair.first;
+                auto lm_b = lms_pair.second;
+                while (replaced_lms.count(lm_a)) {
+                    lm_a = replaced_lms[lm_a];
+                }
+                while (replaced_lms.count(lm_b)) {
+                    lm_b = replaced_lms[lm_b];
+                }
+                if (!lm_a || !lm_b || lm_a->will_be_erased() || lm_b->will_be_erased() || lm_a->id_ == lm_b->id_) {
+                    continue;
+                }
+                if (lm_a->num_observations() > lm_b->num_observations()) {
+                    std::swap(lm_a, lm_b);
+                }
+                replaced_lms[lm_a] = lm_b;
+                lm_a->replace(lm_b, map_db_);
+                if (!lm_b->has_representative_descriptor()) {
+                    lm_b->compute_descriptor();
+                }
+                if (!lm_b->has_valid_prediction_parameters()) {
+                    lm_b->update_mean_normal_and_obs_scale_variance();
+                }
+            }
+        }
+    }
+
     tracker_->replace_landmarks_in_last_frm(replaced_lms);
 }
 

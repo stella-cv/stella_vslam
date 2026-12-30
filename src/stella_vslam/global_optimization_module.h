@@ -140,7 +140,8 @@ private:
     void correct_covisibility_keyframes(const module::keyframe_Sim3_pairs_t& Sim3s_nw_after_correction) const;
 
     //! Detect and replace duplicated landmarks
-    void replace_duplicated_landmarks(const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
+    void replace_duplicated_landmarks(const std::shared_ptr<data::keyframe>& cand_keyfrm,
+                                      const std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand,
                                       const module::keyframe_Sim3_pairs_t& Sim3s_nw_after_correction) const;
 
     //! Extract the new connections which will be created AFTER loop correction
@@ -271,6 +272,9 @@ private:
     std::unique_ptr<std::thread> thread_for_loop_BA_ = nullptr;
 
     unsigned int thr_neighbor_keyframes_ = 15;
+    unsigned int min_neighbor_keyframes_ = 0;
+    float fuse_margin_ = 4.0f;
+    float fuse_min_viewing_cos_ = 0.5f;
 
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
