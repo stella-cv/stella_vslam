@@ -20,8 +20,9 @@ namespace match {
 class fuse final {
 public:
     explicit fuse(float lowe_ratio,
-                  const scale_distance_filter& scale_dist_filter = scale_distance_filter())
-        : lowe_ratio_(lowe_ratio), scale_dist_filter_(scale_dist_filter) {}
+                  const scale_distance_filter& scale_dist_filter = scale_distance_filter(),
+                  const distance_thresholds& dist_thrs = distance_thresholds())
+        : lowe_ratio_(lowe_ratio), scale_dist_filter_(scale_dist_filter), dist_thrs_(dist_thrs) {}
 
     virtual ~fuse() = default;
 
@@ -39,6 +40,7 @@ public:
 protected:
     const float lowe_ratio_;
     const scale_distance_filter scale_dist_filter_;
+    const distance_thresholds dist_thrs_;
 };
 
 } // namespace match

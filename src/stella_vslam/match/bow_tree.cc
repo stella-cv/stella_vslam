@@ -65,7 +65,7 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
                 const auto& desc_1 = keyfrm_1->frm_obs_.descriptors_.row(idx_1);
 
                 // Find a keypoint in keyframe 2 that has the minimum hamming distance
-                unsigned int best_hamm_dist = HAMMING_DIST_THR_LOW;
+                unsigned int best_hamm_dist = dist_thrs_.low;
                 int best_idx_2 = -1;
                 unsigned int second_best_hamm_dist = MAX_HAMMING_DIST;
 
@@ -96,7 +96,7 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
                     // Compute the distance
                     const auto hamm_dist = compute_descriptor_distance(desc_1, desc_2);
 
-                    if (HAMMING_DIST_THR_LOW < hamm_dist) {
+                    if (dist_thrs_.low < hamm_dist) {
                         diag.bow_tri_rej_desc_thr_low.fetch_add(1, std::memory_order_relaxed);
                         continue;
                     }
@@ -237,7 +237,7 @@ unsigned int bow_tree::match_frame_and_keyframe(const std::shared_ptr<data::keyf
                     }
                 }
 
-                if (HAMMING_DIST_THR_LOW < best_hamm_dist) {
+                if (dist_thrs_.low < best_hamm_dist) {
                     continue;
                 }
 
@@ -342,7 +342,7 @@ unsigned int bow_tree::match_keyframes(const std::shared_ptr<data::keyframe>& ke
                     }
                 }
 
-                if (HAMMING_DIST_THR_LOW < best_hamm_dist) {
+                if (dist_thrs_.low < best_hamm_dist) {
                     continue;
                 }
 

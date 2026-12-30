@@ -84,13 +84,32 @@ system::system(const std::shared_ptr<config>& cfg, const std::string& vocab_file
 
     const auto scale_dist_filter = match::scale_distance_filter::from_yaml(system_params);
 
+    unsigned int desc_dist_thr_low = system_params["descriptor_dist_thr_low"].as<unsigned int>(match::HAMMING_DIST_THR_LOW);
+    unsigned int desc_dist_thr_high = system_params["descriptor_dist_thr_high"].as<unsigned int>(match::HAMMING_DIST_THR_HIGH);
+    if (desc_dist_thr_low > match::MAX_HAMMING_DIST) {
+        spdlog::warn("System: descriptor_dist_thr_low ({}) exceeds MAX_HAMMING_DIST ({}), clamping",
+                     desc_dist_thr_low, match::MAX_HAMMING_DIST);
+        desc_dist_thr_low = match::MAX_HAMMING_DIST;
+    }
+    if (desc_dist_thr_high > match::MAX_HAMMING_DIST) {
+        spdlog::warn("System: descriptor_dist_thr_high ({}) exceeds MAX_HAMMING_DIST ({}), clamping",
+                     desc_dist_thr_high, match::MAX_HAMMING_DIST);
+        desc_dist_thr_high = match::MAX_HAMMING_DIST;
+    }
+    if (desc_dist_thr_low > desc_dist_thr_high) {
+        spdlog::warn("System: descriptor_dist_thr_low ({}) > descriptor_dist_thr_high ({}), clamping low to high",
+                     desc_dist_thr_low, desc_dist_thr_high);
+        desc_dist_thr_low = desc_dist_thr_high;
+    }
+    desc_dist_thrs_ = match::distance_thresholds(desc_dist_thr_low, desc_dist_thr_high);
+
     // tracking module
-    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_, scale_dist_filter);
+    tracker_ = new tracking_module(cfg_, camera_, map_db_, bow_vocab_, bow_db_, scale_dist_filter, desc_dist_thrs_);
     // mapping module
-    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_, scale_dist_filter);
+    mapper_ = new mapping_module(util::yaml_optional_ref(cfg->yaml_node_, "Mapping"), map_db_, bow_db_, bow_vocab_, scale_dist_filter, desc_dist_thrs_);
     // global optimization module
     if (bow_db_ && bow_vocab_) {
-        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular, scale_dist_filter);
+        global_optimizer_ = new global_optimization_module(map_db_, bow_db_, bow_vocab_, cfg_->yaml_node_, camera_->setup_type_ != camera::setup_type_t::Monocular, scale_dist_filter, desc_dist_thrs_);
     }
 
     // depthmap factor
@@ -490,7 +509,8 @@ data::frame system::create_stereo_frame(const cv::Mat& left_img, const cv::Mat& 
     match::stereo stereo_matcher(extractor_left_->image_pyramid_, extractor_right_->image_pyramid_,
                                  keypts_, keypts_right, frm_obs.descriptors_, descriptors_right,
                                  orb_params_->scale_factors_, orb_params_->inv_scale_factors_,
-                                 camera_->focal_x_baseline_, camera_->true_baseline_);
+                                 camera_->focal_x_baseline_, camera_->true_baseline_,
+                                 desc_dist_thrs_);
     stereo_matcher.compute(frm_obs.stereo_x_right_, frm_obs.depths_);
 
     // Convert to bearing vector

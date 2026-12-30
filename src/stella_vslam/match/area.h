@@ -13,8 +13,9 @@ namespace match {
 
 class area final : public base {
 public:
-    area(const float lowe_ratio, const bool check_orientation)
-        : base(lowe_ratio, check_orientation) {}
+    area(const float lowe_ratio, const bool check_orientation,
+         const distance_thresholds& dist_thrs = distance_thresholds())
+        : base(lowe_ratio, check_orientation, dist_thrs) {}
 
     ~area() final = default;
 

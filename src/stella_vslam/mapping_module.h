@@ -3,6 +3,7 @@
 
 #include "stella_vslam/config.h"
 #include "stella_vslam/camera/base.h"
+#include "stella_vslam/match/base.h"
 #include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/local_map_cleaner.h"
 #include "stella_vslam/optimize/local_bundle_adjuster.h"
@@ -35,7 +36,8 @@ class mapping_module {
 public:
     //! Constructor
     mapping_module(const YAML::Node& yaml_node, data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab,
-                   const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
+                   const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter(),
+                   const match::distance_thresholds& desc_dist_thrs = match::distance_thresholds());
 
     //! Destructor
     ~mapping_module();
@@ -281,6 +283,9 @@ private:
 
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
+
+    //! descriptor distance thresholds
+    const match::distance_thresholds desc_dist_thrs_;
 };
 
 } // namespace stella_vslam

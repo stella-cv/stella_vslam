@@ -22,8 +22,9 @@ namespace match {
 class projection final : public base {
 public:
     explicit projection(const float lowe_ratio = 0.6, const bool check_orientation = true,
-                        const scale_distance_filter& scale_dist_filter = scale_distance_filter())
-        : base(lowe_ratio, check_orientation), scale_dist_filter_(scale_dist_filter) {}
+                        const scale_distance_filter& scale_dist_filter = scale_distance_filter(),
+                        const distance_thresholds& dist_thrs = distance_thresholds())
+        : base(lowe_ratio, check_orientation, dist_thrs), scale_dist_filter_(scale_dist_filter) {}
 
     ~projection() final = default;
 

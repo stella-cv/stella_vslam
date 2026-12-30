@@ -60,7 +60,7 @@ unsigned int area::match_in_consistent_area(data::frame& frm_1, data::frame& frm
             }
         }
 
-        if (HAMMING_DIST_THR_LOW < best_hamm_dist) {
+        if (dist_thrs_.low < best_hamm_dist) {
             continue;
         }
 

@@ -17,6 +17,25 @@ static constexpr unsigned int HAMMING_DIST_THR_LOW = 50;
 static constexpr unsigned int HAMMING_DIST_THR_HIGH = 100;
 static constexpr unsigned int MAX_HAMMING_DIST = 256;
 
+struct distance_thresholds {
+    unsigned int low = HAMMING_DIST_THR_LOW;
+    unsigned int high = HAMMING_DIST_THR_HIGH;
+
+    distance_thresholds() = default;
+    distance_thresholds(const unsigned int low_thr, const unsigned int high_thr)
+        : low(low_thr), high(high_thr) {}
+
+    unsigned int mid() const {
+        return (low == HAMMING_DIST_THR_LOW && high == HAMMING_DIST_THR_HIGH)
+                   ? 64u
+                   : (low + high) / 2;
+    }
+
+    unsigned int stereo() const {
+        return (low + high) / 2;
+    }
+};
+
 /// Compute L2 distance between two float descriptors, scaled to hamming range.
 /// Used for LiftFeat descriptors (L2-normalized, CV_32F).
 /// @param desc_1 First descriptor (CV_32F)
@@ -128,14 +147,16 @@ inline bool check_epipolar_constraint(const Vec3_t& bearing_1, const Vec3_t& bea
 
 class base {
 public:
-    base(const float lowe_ratio, const bool check_orientation)
-        : lowe_ratio_(lowe_ratio), check_orientation_(check_orientation) {}
+    base(const float lowe_ratio, const bool check_orientation,
+         const distance_thresholds& dist_thrs = distance_thresholds())
+        : lowe_ratio_(lowe_ratio), check_orientation_(check_orientation), dist_thrs_(dist_thrs) {}
 
     virtual ~base() = default;
 
 protected:
     const float lowe_ratio_;
     const bool check_orientation_;
+    const distance_thresholds dist_thrs_;
 };
 
 } // namespace match

@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/data/bow_vocabulary.h"
+#include "stella_vslam/match/base.h"
 #include "stella_vslam/match/scale_distance_filter.h"
 #include "stella_vslam/module/type.h"
 #include "stella_vslam/module/loop_detector.h"
@@ -35,7 +36,8 @@ class global_optimization_module {
 public:
     //! Constructor
     global_optimization_module(data::map_database* map_db, data::bow_database* bow_db, data::bow_vocabulary* bow_vocab, const YAML::Node& yaml_node, const bool fix_scale,
-                               const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter());
+                               const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter(),
+                               const match::distance_thresholds& desc_dist_thrs = match::distance_thresholds());
 
     //! Destructor
     ~global_optimization_module();
@@ -269,6 +271,9 @@ private:
 
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
+
+    //! descriptor distance thresholds
+    const match::distance_thresholds desc_dist_thrs_;
 };
 
 } // namespace stella_vslam

@@ -3,6 +3,7 @@
 
 #include "stella_vslam/type.h"
 #include "stella_vslam/data/bow_vocabulary_fwd.h"
+#include "stella_vslam/match/base.h"
 
 #include <string>
 #include <thread>
@@ -251,6 +252,9 @@ private:
     unsigned int num_grid_cols_ = 64;
     //! number of rows of grid to accelerate reprojection matching
     unsigned int num_grid_rows_ = 48;
+
+    //! descriptor distance thresholds for feature matchers
+    match::distance_thresholds desc_dist_thrs_;
 
     //! marker detector
     marker_detector::base* marker_detector_ = nullptr;
