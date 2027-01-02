@@ -185,6 +185,13 @@ private:
     //! Maximum number of top-K candidates retrieved by TF-IDF query
     unsigned int max_num_candidates_ = 5;
 
+    //! Valid Sim3 scale bounds (0.0 means disabled)
+    double min_scale_ratio_ = 0.0;
+    double max_scale_ratio_ = 0.0;
+
+    //! Minimum keyframe ID interval after a loop correction before detecting another loop
+    unsigned int min_loop_interval_kfs_ = 10;
+
     //-----------------------------------------
     // variables for loop detection and correction
 
@@ -208,8 +215,9 @@ private:
     //! the Sim3 camera pose of the current keyframe AFTER loop correction (in g2o::Sim3 format)
     g2o::Sim3 g2o_Sim3_world_to_curr_;
 
-    //! the keyframe ID when the previouls loop correction was performed
+    //! the keyframe ID when the previous loop correction was performed
     unsigned int prev_loop_correct_keyfrm_id_ = 0;
+    bool has_prev_loop_correction_ = false;
 
     //! Use fixed random seed for RANSAC if true
     const bool use_fixed_seed_;
