@@ -11,7 +11,10 @@
 #include "stella_vslam/optimize/local_bundle_adjuster_factory.h"
 #include "stella_vslam/solve/essential_solver.h"
 
+#include <algorithm>
+#include <cmath>
 #include <thread>
+#include <unordered_set>
 
 #include <spdlog/spdlog.h>
 
@@ -31,6 +34,9 @@ mapping_module::mapping_module(const YAML::Node& yaml_node, data::map_database* 
       num_temporal_keyframes_(yaml_node["num_temporal_keyframes"].as<unsigned int>(15)),
       residual_rad_thr_(yaml_node["residual_deg_thr"].as<float>(0.2) * M_PI / 180.0),
       triangulate_scale_ratio_factor_(yaml_node["triangulate_scale_ratio_factor"].as<float>(-1.0f)),
+      triangulate_parallax_deg_thr_(yaml_node["triangulate_parallax_deg_thr"].as<float>(1.0f)),
+      num_long_baseline_covisibilities_(yaml_node["num_long_baseline_covisibilities"].as<unsigned int>(0)),
+      long_baseline_min_dist_(yaml_node["long_baseline_min_dist"].as<double>(5.0)),
       scale_dist_filter_(scale_dist_filter),
       desc_dist_thrs_(desc_dist_thrs) {
     spdlog::debug("CONSTRUCT: mapping_module");
@@ -38,6 +44,14 @@ mapping_module::mapping_module(const YAML::Node& yaml_node, data::map_database* 
     if (!std::isfinite(triangulate_scale_ratio_factor_)) {
         spdlog::warn("Mapping: non-finite triangulate_scale_ratio_factor, falling back to -1.0");
         triangulate_scale_ratio_factor_ = -1.0f;
+    }
+    if (!std::isfinite(triangulate_parallax_deg_thr_) || triangulate_parallax_deg_thr_ <= 0.0f || triangulate_parallax_deg_thr_ >= 90.0f) {
+        spdlog::warn("Mapping: invalid triangulate_parallax_deg_thr ({}), falling back to 1.0", triangulate_parallax_deg_thr_);
+        triangulate_parallax_deg_thr_ = 1.0f;
+    }
+    if (!std::isfinite(long_baseline_min_dist_) || long_baseline_min_dist_ < 0.0) {
+        spdlog::warn("Mapping: invalid long_baseline_min_dist ({}), falling back to 5.0", long_baseline_min_dist_);
+        long_baseline_min_dist_ = 5.0;
     }
 
     spdlog::debug("load mapping parameters");
@@ -285,7 +299,7 @@ void mapping_module::store_new_keyframe() {
 void mapping_module::create_new_landmarks(std::atomic<bool>& abort_create_new_landmarks) {
     // get the covisibilities of `cur_keyfrm_`
     // in order to triangulate landmarks between `cur_keyfrm_` and each of the covisibilities
-    const auto cur_covisibilities = cur_keyfrm_->graph_node_->get_top_n_covisibilities(num_covisibilities_for_landmark_generation_);
+    auto cur_covisibilities = cur_keyfrm_->graph_node_->get_top_n_covisibilities(num_covisibilities_for_landmark_generation_);
 
     match::bow_tree bow_tree_matcher(0.95, false, desc_dist_thrs_);
     match::robust robust_matcher(0.95, false, desc_dist_thrs_);
@@ -293,9 +307,49 @@ void mapping_module::create_new_landmarks(std::atomic<bool>& abort_create_new_la
     // camera center of the current keyframe
     const Vec3_t cur_cam_center = cur_keyfrm_->get_trans_wc();
 
+    // Optionally inject long-baseline covisible keyframes near the front of the list so distant
+    // static structures (e.g. buildings, bridges) get sufficient parallax before abort checks trigger.
+    unsigned int num_long_baseline_added = 0;
+    if (num_long_baseline_covisibilities_ > 0) {
+        std::unordered_set<unsigned int> existing_ids;
+        existing_ids.reserve(cur_covisibilities.size() * 2 + 1);
+        for (const auto& kf : cur_covisibilities) {
+            if (kf) {
+                existing_ids.insert(kf->id_);
+            }
+        }
+        using cand_t = std::pair<double, std::shared_ptr<data::keyframe>>;
+        std::vector<cand_t> long_baseline_cands;
+        const auto all_covs = cur_keyfrm_->graph_node_->get_covisibilities();
+        for (const auto& kf : all_covs) {
+            if (!kf || kf->will_be_erased() || existing_ids.count(kf->id_)) {
+                continue;
+            }
+            const double dist = (kf->get_trans_wc() - cur_cam_center).norm();
+            if (dist >= long_baseline_min_dist_) {
+                long_baseline_cands.emplace_back(dist, kf);
+            }
+        }
+        if (!long_baseline_cands.empty()) {
+            const size_t k = std::min<size_t>(num_long_baseline_covisibilities_, long_baseline_cands.size());
+            std::partial_sort(long_baseline_cands.begin(), long_baseline_cands.begin() + k, long_baseline_cands.end(),
+                              [](const cand_t& a, const cand_t& b) {
+                                  if (a.first != b.first) {
+                                      return a.first > b.first;
+                                  }
+                                  return a.second->id_ < b.second->id_;
+                              });
+            const size_t insert_pos = std::min<size_t>(1, cur_covisibilities.size());
+            for (size_t j = 0; j < k; ++j) {
+                cur_covisibilities.insert(cur_covisibilities.begin() + insert_pos + j, long_baseline_cands[j].second);
+                ++num_long_baseline_added;
+            }
+        }
+    }
+
     for (unsigned int i = 0; i < cur_covisibilities.size(); ++i) {
-        // if any keyframe is queued, abort the triangulation
-        if (1 < i && abort_create_new_landmarks) {
+        // if any keyframe is queued, abort the triangulation (after processing at least top-1 + injected long-baseline pairs)
+        if (1 + num_long_baseline_added < i && abort_create_new_landmarks) {
             return;
         }
 
@@ -353,7 +407,7 @@ void mapping_module::create_new_landmarks(std::atomic<bool>& abort_create_new_la
 void mapping_module::triangulate_with_two_keyframes(const std::shared_ptr<data::keyframe>& keyfrm_1, const std::shared_ptr<data::keyframe>& keyfrm_2,
                                                     const std::vector<std::pair<unsigned int, unsigned int>>& matches) {
     std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
-    const module::two_view_triangulator triangulator(keyfrm_1, keyfrm_2, 1.0, triangulate_scale_ratio_factor_);
+    const module::two_view_triangulator triangulator(keyfrm_1, keyfrm_2, triangulate_parallax_deg_thr_, triangulate_scale_ratio_factor_);
 
 #ifdef USE_OPENMP
 #pragma omp parallel for
