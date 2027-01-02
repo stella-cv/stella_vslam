@@ -1,6 +1,7 @@
 #include "stella_vslam/global_optimization_module.h"
 #include "stella_vslam/mapping_module.h"
 #include "stella_vslam/tracking_module.h"
+#include "stella_vslam/data/bow_database.h"
 #include "stella_vslam/data/keyframe.h"
 #include "stella_vslam/data/landmark.h"
 #include "stella_vslam/data/marker.h"
@@ -31,12 +32,14 @@ global_optimization_module::global_optimization_module(data::map_database* map_d
           util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["use_huber_kernel"].as<bool>(false),
           util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["verbose"].as<bool>(false))),
       map_db_(map_db),
+      bow_db_(bow_db),
       graph_optimizer_(new optimize::graph_optimizer(util::yaml_optional_ref(yaml_node, "GraphOptimizer"), fix_scale)),
       thr_neighbor_keyframes_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["thr_neighbor_keyframes"].as<unsigned int>(15)),
       min_neighbor_keyframes_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["min_neighbor_keyframes"].as<unsigned int>(0)),
       fuse_margin_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_margin"].as<float>(4.0f)),
       fuse_min_viewing_cos_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["fuse_min_viewing_cos"].as<float>(0.5f)),
       use_huber_kernel_(util::yaml_optional_ref(yaml_node, "GlobalOptimizer")["use_huber_kernel"].as<bool>(false)),
+      query_lag_keyframes_(util::yaml_optional_ref(yaml_node, "LoopDetector")["query_lag_keyframes"].as<unsigned int>(0)),
       scale_dist_filter_(scale_dist_filter),
       desc_dist_thrs_(desc_dist_thrs) {
     const auto global_opt_node = util::yaml_optional_ref(yaml_node, "GlobalOptimizer");
@@ -185,20 +188,28 @@ void global_optimization_module::run() {
             continue;
         }
 
-        // if the queue is empty, the following process is not needed
-        if (!keyframe_is_queued()) {
-            continue;
-        }
-
-        // dequeue the keyframe from the queue -> cur_keyfrm_
+        // dequeue the keyframe from the queue -> cur_keyfrm_ (with optional lag when loop detector is enabled)
         {
             std::lock_guard<std::mutex> lock(mtx_keyfrm_queue_);
+            // Prune culled keyframes so they do not shrink the effective lag window or stall draining
+            keyfrms_queue_.remove_if([](const std::shared_ptr<data::keyframe>& kf) {
+                return !kf || kf->will_be_erased();
+            });
+            const size_t min_queue_size = loop_detector_->is_enabled()
+                                              ? static_cast<size_t>(query_lag_keyframes_) + 1
+                                              : 1;
+            if (keyfrms_queue_.size() < min_queue_size) {
+                continue;
+            }
             cur_keyfrm_ = keyfrms_queue_.front();
             keyfrms_queue_.pop_front();
         }
 
         {
             std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+            if (cur_keyfrm_->will_be_erased()) {
+                continue;
+            }
             // not to be removed during loop detection and correction
             cur_keyfrm_->set_not_to_be_erased();
 
@@ -229,13 +240,15 @@ void global_optimization_module::run() {
 }
 
 void global_optimization_module::queue_keyframe(const std::shared_ptr<data::keyframe>& keyfrm) {
-    std::lock_guard<std::mutex> lock(mtx_keyfrm_queue_);
-    keyfrms_queue_.push_back(keyfrm);
-}
-
-bool global_optimization_module::keyframe_is_queued() const {
-    std::lock_guard<std::mutex> lock(mtx_keyfrm_queue_);
-    return !keyfrms_queue_.empty();
+    {
+        std::lock_guard<std::mutex> lock(mtx_keyfrm_queue_);
+        keyfrms_queue_.push_back(keyfrm);
+    }
+    // Register in bow_db_ immediately when lagged loop checking is enabled so relocalization
+    // does not lose visibility of the most recent query_lag_keyframes_ keyframes (e.g., on stop/lost).
+    if (query_lag_keyframes_ > 0 && bow_db_ && keyfrm && !keyfrm->will_be_erased()) {
+        bow_db_->add_keyframe(keyfrm);
+    }
 }
 
 void global_optimization_module::correct_loop() {

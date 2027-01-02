@@ -250,15 +250,14 @@ private:
 
     //! map database
     data::map_database* map_db_ = nullptr;
+    //! BoW database (used to register keyframes immediately when query_lag_keyframes_ > 0)
+    data::bow_database* bow_db_ = nullptr;
 
     //-----------------------------------------
     // keyframe queue
 
     //! mutex for access to keyframe queue
     mutable std::mutex mtx_keyfrm_queue_;
-
-    //! Check if keyframe is queued
-    bool keyframe_is_queued() const;
 
     //! queue for keyframes
     std::list<std::shared_ptr<data::keyframe>> keyfrms_queue_;
@@ -282,6 +281,10 @@ private:
     float fuse_margin_ = 4.0f;
     float fuse_min_viewing_cos_ = 0.5f;
     bool use_huber_kernel_ = false;
+    //! Number of newer keyframes to wait before running loop detection on a keyframe.
+    //! Keyframes are still registered in bow_db_ immediately on enqueue so relocalization
+    //! remains available even for the trailing query_lag_keyframes_ keyframes at shutdown.
+    unsigned int query_lag_keyframes_ = 0;
 
     //! Post-BA map refinement settings
     bool enable_post_ba_refinement_ = false;
