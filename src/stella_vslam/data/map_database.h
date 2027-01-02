@@ -358,7 +358,7 @@ private:
     //! local landmarks
     std::vector<std::shared_ptr<landmark>> local_landmarks_;
 
-    //! keyframes with id less than or equal to fixed_keyframe_id_threshold are not optimized
+    //! keyframes with id less than fixed_keyframe_id_threshold are fixed (not optimized or erased as temporal keyframes)
     unsigned int fixed_keyframe_id_threshold_ = 0;
 
     //-----------------------------------------
