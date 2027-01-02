@@ -6,6 +6,9 @@
 #include "stella_vslam/util/angle.h"
 #include "stella_vslam/util/diagnostic_counters.h"
 
+#include <cmath>
+#include <cstdint>
+
 namespace stella_vslam {
 namespace match {
 
@@ -15,6 +18,10 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
                                                std::vector<std::pair<unsigned int, unsigned int>>& matched_idx_pairs,
                                                const float residual_rad_thr) const {
     unsigned int num_matches = 0;
+    uint64_t rej_desc_thr_low = 0;
+    uint64_t rej_epipole = 0;
+    uint64_t rej_epipolar_angle = 0;
+    uint64_t rej_lowe_ratio = 0;
     auto& diag = util::diagnostic_counters::instance();
 
     // Project the center of keyframe 1 to keyframe 2
@@ -25,14 +32,36 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
     Vec3_t epiplane_in_keyfrm_2;
     const bool valid_epiplane = keyfrm_2->camera_->reproject_to_bearing(rot_2w, trans_2w, cam_center_1, epiplane_in_keyfrm_2);
 
-    // Acquire the 3D point information of the keframes
+    // Acquire the 3D point information of the keyframes
     const auto assoc_lms_in_keyfrm_1 = keyfrm_1->get_landmarks();
     const auto assoc_lms_in_keyfrm_2 = keyfrm_2->get_landmarks();
+    const auto num_keypts_2 = keyfrm_2->frm_obs_.undist_keypts_.size();
+    const bool has_stereo_1 = !keyfrm_1->frm_obs_.stereo_x_right_.empty();
+    const bool has_stereo_2 = !keyfrm_2->frm_obs_.stereo_x_right_.empty();
+
+    // Precompute per-keypoint epipolar line norm and epipole proximity for keyframe 2
+    // so the inner loop can reject ~98-99% of pairs with a single 3D dot product before descriptor distance.
+    // The threshold of the minimum angle formed by the epipole and the bearing vector is 3.0 degree.
+    constexpr double cos_dist_thr = 0.99862953475;
+    std::vector<double> epi_norm_in_1(num_keypts_2, 0.0);
+    std::vector<uint8_t> is_near_epipole_in_2(num_keypts_2, 0);
+    for (unsigned int idx_2 = 0; idx_2 < num_keypts_2; ++idx_2) {
+        if (assoc_lms_in_keyfrm_2.at(idx_2)) {
+            continue;
+        }
+        const Vec3_t& bearing_2 = keyfrm_2->frm_obs_.bearings_.at(idx_2);
+        epi_norm_in_1[idx_2] = (E_12 * bearing_2).norm();
+        const bool is_stereo_keypt_2 = has_stereo_2 && 0 <= keyfrm_2->frm_obs_.stereo_x_right_.at(idx_2);
+        if (valid_epiplane && !is_stereo_keypt_2 && cos_dist_thr < epiplane_in_keyfrm_2.dot(bearing_2)) {
+            is_near_epipole_in_2[idx_2] = 1;
+        }
+    }
+    const Mat33_t E_12_T = E_12.transpose();
 
     // Save the matching information
     // Discard the already matched keypoints in keyframe 2
     // to acquire a unique association to each keypoint in keyframe 1
-    std::vector<bool> is_already_matched_in_keyfrm_2(keyfrm_2->frm_obs_.undist_keypts_.size(), false);
+    std::vector<bool> is_already_matched_in_keyfrm_2(num_keypts_2, false);
     // Save the keypoint idx in keyframe 2 which is already associated to the keypoint idx in keyframe 1
     std::vector<int> matched_indices_2_in_keyfrm_1(keyfrm_1->frm_obs_.undist_keypts_.size(), -1);
 
@@ -57,12 +86,18 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
                 }
 
                 // Check if it's a stereo keypoint or not
-                const bool is_stereo_keypt_1 = !keyfrm_1->frm_obs_.stereo_x_right_.empty() && 0 <= keyfrm_1->frm_obs_.stereo_x_right_.at(idx_1);
+                const bool is_stereo_keypt_1 = has_stereo_1 && 0 <= keyfrm_1->frm_obs_.stereo_x_right_.at(idx_1);
 
                 // Acquire the keypoints and ORB feature vectors
                 const auto& keypt_1 = keyfrm_1->frm_obs_.undist_keypts_.at(idx_1);
                 const Vec3_t& bearing_1 = keyfrm_1->frm_obs_.bearings_.at(idx_1);
                 const auto& desc_1 = keyfrm_1->frm_obs_.descriptors_.row(idx_1);
+
+                // Hoist epipolar plane normal and angular threshold out of the inner loop
+                const Vec3_t epi_in_2 = E_12_T * bearing_1;
+                const double thr_rad = static_cast<double>(residual_rad_thr) * keyfrm_1->orb_params_->scale_factors_.at(keypt_1.octave);
+                const bool check_epi = (thr_rad <= M_PI / 2.0);
+                const double sin_thr = check_epi ? std::sin(thr_rad) : 1.0;
 
                 // Find a keypoint in keyframe 2 that has the minimum hamming distance
                 unsigned int best_hamm_dist = MAX_HAMMING_DIST;
@@ -86,53 +121,34 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
                         continue;
                     }
 
-                    // Check if it's a stereo keypoint or not
-                    const bool is_stereo_keypt_2 = !keyfrm_2->frm_obs_.stereo_x_right_.empty() && 0 <= keyfrm_2->frm_obs_.stereo_x_right_.at(idx_2);
+                    // Do not use any keypoints near the epipole if both are not stereo keypoints
+                    if (!is_stereo_keypt_1 && is_near_epipole_in_2[idx_2]) {
+                        ++rej_epipole;
+                        continue;
+                    }
 
-                    // Acquire the keypoints and ORB feature vectors
+                    // Check consistency in Matrix E before computing descriptor distance
                     const Vec3_t& bearing_2 = keyfrm_2->frm_obs_.bearings_.at(idx_2);
-                    const auto& desc_2 = keyfrm_2->frm_obs_.descriptors_.row(idx_2);
+                    if (check_epi && std::abs(epi_in_2.dot(bearing_2)) >= sin_thr * epi_norm_in_1[idx_2]) {
+                        ++rej_epipolar_angle;
+                        continue;
+                    }
 
                     // Compute the distance
+                    const auto& desc_2 = keyfrm_2->frm_obs_.descriptors_.row(idx_2);
                     const auto hamm_dist = compute_descriptor_distance(desc_1, desc_2);
 
                     if (dist_thrs_.low < hamm_dist) {
-                        diag.bow_tri_rej_desc_thr_low.fetch_add(1, std::memory_order_relaxed);
+                        ++rej_desc_thr_low;
                         continue;
                     }
-                    if (second_best_hamm_dist <= hamm_dist) {
-                        continue;
+                    if (hamm_dist < best_hamm_dist) {
+                        second_best_hamm_dist = best_hamm_dist;
+                        best_hamm_dist = hamm_dist;
+                        best_idx_2 = idx_2;
                     }
-
-                    if (valid_epiplane && !is_stereo_keypt_1 && !is_stereo_keypt_2) {
-                        // Do not use any keypoints near the epipole if both are not stereo keypoints
-                        const auto cos_dist = epiplane_in_keyfrm_2.dot(bearing_2);
-                        // The threshold of the minimum angle formed by the epipole and the bearing vector is 3.0 degree
-                        constexpr double cos_dist_thr = 0.99862953475;
-
-                        // Do not allow to match if the formed angle is narrower that the threshold value
-                        if (cos_dist_thr < cos_dist) {
-                            diag.bow_tri_rej_epipole.fetch_add(1, std::memory_order_relaxed);
-                            continue;
-                        }
-                    }
-
-                    // Check consistency in Matrix E
-                    const bool is_inlier = check_epipolar_constraint(bearing_1, bearing_2, E_12,
-                                                                     residual_rad_thr,
-                                                                     keyfrm_1->orb_params_->scale_factors_.at(keypt_1.octave));
-                    if (is_inlier) {
-                        if (hamm_dist < best_hamm_dist) {
-                            second_best_hamm_dist = best_hamm_dist;
-                            best_hamm_dist = hamm_dist;
-                            best_idx_2 = idx_2;
-                        }
-                        else if (hamm_dist < second_best_hamm_dist) {
-                            second_best_hamm_dist = hamm_dist;
-                        }
-                    }
-                    else {
-                        diag.bow_tri_rej_epipolar_angle.fetch_add(1, std::memory_order_relaxed);
+                    else if (hamm_dist < second_best_hamm_dist) {
+                        second_best_hamm_dist = hamm_dist;
                     }
                 }
 
@@ -142,14 +158,13 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
 
                 // Ratio test
                 if (lowe_ratio_ * second_best_hamm_dist < static_cast<float>(best_hamm_dist)) {
-                    diag.bow_tri_rej_lowe_ratio.fetch_add(1, std::memory_order_relaxed);
+                    ++rej_lowe_ratio;
                     continue;
                 }
 
                 is_already_matched_in_keyfrm_2.at(best_idx_2) = true;
                 matched_indices_2_in_keyfrm_1.at(idx_1) = best_idx_2;
                 ++num_matches;
-                diag.bow_tri_matched.fetch_add(1, std::memory_order_relaxed);
             }
 
             ++itr_1;
@@ -164,6 +179,12 @@ unsigned int bow_tree::match_for_triangulation(const std::shared_ptr<data::keyfr
             itr_2 = keyfrm_2->bow_feat_vec_.lower_bound(itr_1->first);
         }
     }
+
+    diag.bow_tri_rej_desc_thr_low.fetch_add(rej_desc_thr_low, std::memory_order_relaxed);
+    diag.bow_tri_rej_epipole.fetch_add(rej_epipole, std::memory_order_relaxed);
+    diag.bow_tri_rej_epipolar_angle.fetch_add(rej_epipolar_angle, std::memory_order_relaxed);
+    diag.bow_tri_rej_lowe_ratio.fetch_add(rej_lowe_ratio, std::memory_order_relaxed);
+    diag.bow_tri_matched.fetch_add(num_matches, std::memory_order_relaxed);
 
     matched_idx_pairs.clear();
     matched_idx_pairs.reserve(num_matches);
