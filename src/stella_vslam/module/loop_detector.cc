@@ -32,6 +32,9 @@ loop_detector::loop_detector(data::bow_database* bow_db, data::bow_vocabulary* b
       num_matches_thr_brute_force_(yaml_node["num_matches_thr_robust_matcher"].as<unsigned int>(0)),
       num_optimized_inliers_thr_(yaml_node["num_optimized_inliers_thr"].as<unsigned int>(20)),
       top_n_covisibilities_to_search_(yaml_node["top_n_covisibilities_to_search"].as<unsigned int>(0)),
+      use_idf_query_(yaml_node["use_idf_query"].as<bool>(false)),
+      max_word_df_ratio_(yaml_node["max_word_df_ratio"].as<float>(0.15f)),
+      max_num_candidates_(yaml_node["max_num_candidates"].as<unsigned int>(5)),
       use_fixed_seed_(yaml_node["use_fixed_seed"].as<bool>(false)),
       num_common_words_thr_ratio_(yaml_node["num_common_words_thr_ratio"].as<float>(0.8f)),
       scale_dist_filter_(scale_dist_filter),
@@ -53,6 +56,19 @@ bool loop_detector::is_enabled() const {
 
 void loop_detector::set_current_keyframe(const std::shared_ptr<data::keyframe>& keyfrm) {
     cur_keyfrm_ = keyfrm;
+    loop_candidates_to_validate_.clear();
+}
+
+void loop_detector::insert_unique_candidate(const std::shared_ptr<data::keyframe>& keyfrm) {
+    if (!keyfrm) {
+        return;
+    }
+    for (const auto& existing : loop_candidates_to_validate_) {
+        if (existing && existing->id_ == keyfrm->id_) {
+            return;
+        }
+    }
+    loop_candidates_to_validate_.push_back(keyfrm);
 }
 
 bool loop_detector::detect_loop_candidates() {
@@ -64,14 +80,14 @@ bool loop_detector::detect_loop_candidates() {
 
 void loop_detector::add_loop_candidate(const std::shared_ptr<data::keyframe>& keyfrm) {
     if (top_n_covisibilities_to_search_ > 0) {
-        loop_candidates_to_validate_.insert(keyfrm);
+        insert_unique_candidate(keyfrm);
         auto covisibilities = keyfrm->graph_node_->get_top_n_covisibilities(top_n_covisibilities_to_search_);
         for (const auto& covisibility : covisibilities) {
-            loop_candidates_to_validate_.insert(covisibility);
+            insert_unique_candidate(covisibility);
         }
     }
     else {
-        loop_candidates_to_validate_.insert(keyfrm);
+        insert_unique_candidate(keyfrm);
     }
 }
 
@@ -84,13 +100,7 @@ bool loop_detector::detect_loop_candidates_impl() {
         return false;
     }
 
-    // 1. search loop candidates by inquiring to the BoW dataqbase
-
-    // 1-1. before inquiring, compute the minimum score of BoW similarity between the current and each of the covisibilities
-
-    const float min_score = compute_min_score_in_covisibilities(cur_keyfrm_);
-
-    // 1-2. inquiring to the BoW database about the similar keyframe whose score is lower than min_score
+    // 1. search loop candidates by inquiring to the BoW database
 
     // Not searching near frames of query_keyframe
     std::set<std::shared_ptr<data::keyframe>> keyfrms_to_reject;
@@ -134,7 +144,18 @@ bool loop_detector::detect_loop_candidates_impl() {
         }
     }
 
-    const auto init_loop_candidates = bow_db_->acquire_keyframes(cur_keyfrm_->bow_vec_, min_score, num_common_words_thr_ratio_, keyfrms_to_reject);
+    std::vector<std::shared_ptr<data::keyframe>> init_loop_candidates;
+    if (use_idf_query_) {
+        init_loop_candidates = bow_db_->acquire_keyframes_tfidf(
+            cur_keyfrm_->bow_vec_, max_num_candidates_, max_word_df_ratio_, keyfrms_to_reject);
+    }
+    else {
+        // 1-1. before inquiring, compute the minimum score of BoW similarity between the current and each of the covisibilities
+        const float min_score = compute_min_score_in_covisibilities(cur_keyfrm_);
+        // 1-2. inquiring to the BoW database about the similar keyframe whose score is not lower than min_score
+        init_loop_candidates = bow_db_->acquire_keyframes(
+            cur_keyfrm_->bow_vec_, min_score, num_common_words_thr_ratio_, keyfrms_to_reject);
+    }
 
     // 1-3. if no candidates are found, cannot perform the loop correction
 
@@ -144,30 +165,34 @@ bool loop_detector::detect_loop_candidates_impl() {
         return false;
     }
 
-    // 2. From now on, we treat each of the candidates as "keyframe set" in order to improve robustness of loop detection
-    //    the number of each of the candidate keyframe sets that detected are counted every time when this member functions is called
-    //    if the keyframe sets were detected at the previous call, it is contained in `cont_detected_keyfrm_sets_`
-    //    (note that "match of two keyframe sets" means the intersection of the two sets is NOT empty)
-
-    const auto curr_cont_detected_keyfrm_sets = find_continuously_detected_keyframe_sets(cont_detected_keyfrm_sets_, init_loop_candidates);
-
-    // 3. if the number of the detection is equal of greater than the threshold (`min_continuity_`),
-    //    adopt it as one of the loop candidates
-
     loop_candidates_to_validate_.clear();
-    for (auto& curr : curr_cont_detected_keyfrm_sets) {
-        const auto candidate_keyfrm = curr.lead_keyfrm_;
-        const auto continuity = curr.continuity_;
-        // check if the number of the detection is equal of greater than the threshold
-        if (min_continuity_ <= continuity) {
-            // adopt as the candidates
-            loop_candidates_to_validate_.insert(candidate_keyfrm);
+    if (use_idf_query_ && min_continuity_ == 0) {
+        for (const auto& cand : init_loop_candidates) {
+            insert_unique_candidate(cand);
         }
     }
+    else {
+        // 2. From now on, we treat each of the candidates as "keyframe set" in order to improve robustness of loop detection
+        //    the number of each of the candidate keyframe sets that detected are counted every time when this member functions is called
+        //    if the keyframe sets were detected at the previous call, it is contained in `cont_detected_keyfrm_sets_`
+        //    (note that "match of two keyframe sets" means the intersection of the two sets is NOT empty)
+        const auto curr_cont_detected_keyfrm_sets = find_continuously_detected_keyframe_sets(cont_detected_keyfrm_sets_, init_loop_candidates);
 
-    // 4. Update the members for the next call of this function
+        // 3. if the number of the detection is equal or greater than the threshold (`min_continuity_`),
+        //    adopt it as one of the loop candidates
+        for (auto& curr : curr_cont_detected_keyfrm_sets) {
+            const auto candidate_keyfrm = curr.lead_keyfrm_;
+            const auto continuity = curr.continuity_;
+            // check if the number of the detection is equal or greater than the threshold
+            if (min_continuity_ <= continuity) {
+                // adopt as the candidates
+                insert_unique_candidate(candidate_keyfrm);
+            }
+        }
 
-    cont_detected_keyfrm_sets_ = curr_cont_detected_keyfrm_sets;
+        // 4. Update the members for the next call of this function
+        cont_detected_keyfrm_sets_ = curr_cont_detected_keyfrm_sets;
+    }
 
     // 5. Add top n covisibilities to the candidates
 
@@ -177,7 +202,7 @@ bool loop_detector::detect_loop_candidates_impl() {
             auto covisibilities = keyfrm->graph_node_->get_top_n_covisibilities(top_n_covisibilities_to_search_);
             for (const auto& covisibility : covisibilities) {
                 if (!static_cast<bool>(keyfrms_to_reject.count(covisibility))) {
-                    loop_candidates_to_validate_.insert(covisibility);
+                    insert_unique_candidate(covisibility);
                 }
             }
         }
@@ -363,7 +388,7 @@ keyframe_sets loop_detector::find_continuously_detected_keyframe_sets(const keyf
     return curr_cont_detected_keyfrm_sets;
 }
 
-bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std::shared_ptr<data::keyframe>>& loop_candidates,
+bool loop_detector::select_loop_candidate_via_Sim3(const std::vector<std::shared_ptr<data::keyframe>>& loop_candidates,
                                                    std::shared_ptr<data::keyframe>& selected_candidate,
                                                    g2o::Sim3& g2o_Sim3_world_to_curr,
                                                    std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand) const {
