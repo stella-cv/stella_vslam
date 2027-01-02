@@ -59,6 +59,15 @@ public:
     void count_redundant_observations(const std::shared_ptr<data::keyframe>& keyfrm, unsigned int& num_valid_obs, unsigned int& num_redundant_obs) const;
 
 private:
+    //! Return true if max_keyfrm_gap_dist_ is disabled or a live covisible neighbor exists within range
+    bool has_close_covisible_neighbor(const std::shared_ptr<data::keyframe>& keyfrm) const;
+
+    //! Erase keyfrm if unprotected, within gap guard, and exceeding redundant observation ratio threshold
+    bool erase_if_redundant(const std::shared_ptr<data::keyframe>& keyfrm,
+                            unsigned int cur_keyfrm_id,
+                            bool protect_recent_window,
+                            unsigned int fixed_kf_thr) const;
+
     //! map database
     data::map_database* map_db_ = nullptr;
     //! BoW database
@@ -75,6 +84,12 @@ private:
 
     //! Top n covisibilities to search (0 means disabled)
     unsigned int top_n_covisibilities_to_search_;
+
+    //! Distance-ratio margin for single-scale descriptors (0.0 means disabled, use legacy octave check)
+    double redundant_obs_dist_margin_ = 0.0;
+
+    //! Maximum allowed distance [m] to at least one surviving covisible neighbor at erasure time (0.0 means disabled)
+    double max_keyfrm_gap_dist_ = 0.0;
 
     //! fresh landmarks to check their redundancy
     std::list<std::shared_ptr<data::landmark>> fresh_landmarks_;
