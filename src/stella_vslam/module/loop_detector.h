@@ -9,8 +9,11 @@
 #include "stella_vslam/optimize/pose_optimizer.h"
 
 #include <atomic>
+#include <deque>
 #include <memory>
+#include <vector>
 
+#include <Eigen/StdVector>
 #include <yaml-cpp/yaml.h>
 
 namespace stella_vslam {
@@ -99,6 +102,12 @@ public:
     void reset();
 
 private:
+    struct sim3_detection_record {
+        EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+        unsigned int seq_idx_ = 0;
+        g2o::Sim3 delta_sim3_;
+    };
+
     /**
      * Insert a candidate into loop_candidates_to_validate_ while preserving order and uniqueness
      */
@@ -192,6 +201,13 @@ private:
     //! Minimum keyframe ID interval after a loop correction before detecting another loop
     unsigned int min_loop_interval_kfs_ = 10;
 
+    //! Multi-KF temporal Sim3 consistency verification (1 means disabled)
+    unsigned int min_consistent_sim3_kfs_ = 1;
+    unsigned int sim3_consistency_window_kfs_ = 12;
+    double sim3_consistency_max_pos_diff_ = 1.5;
+    double sim3_consistency_max_rot_deg_ = 8.0;
+    double sim3_consistency_max_scale_diff_ = 0.15;
+
     //-----------------------------------------
     // variables for loop detection and correction
 
@@ -204,6 +220,13 @@ private:
     keyframe_sets cont_detected_keyfrm_sets_;
     //! loop candidates for validation (ordered by descending score)
     std::vector<std::shared_ptr<data::keyframe>> loop_candidates_to_validate_;
+
+    //! recent Sim3 detections for multi-KF temporal consistency verification
+    std::deque<sim3_detection_record, Eigen::aligned_allocator<sim3_detection_record>> recent_sim3_detections_;
+    //! monotonic query sequence counter (immune to culled keyframe ID gaps)
+    unsigned int cur_keyfrm_seq_idx_ = 0;
+    //! skip temporal consistency check for manually added candidates
+    bool skip_temporal_consistency_ = false;
 
     //! matches between the keypoint indices of the current keyframe and the landmarks observed in the candidate
     std::vector<std::shared_ptr<data::landmark>> curr_match_lms_observed_in_cand_;
