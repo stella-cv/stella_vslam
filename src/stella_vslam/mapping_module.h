@@ -281,6 +281,15 @@ private:
     //! Scale ratio factor for two-view triangulation (< 0: legacy 2 * max(scale_factor), 0: disabled, > 0: explicit threshold)
     float triangulate_scale_ratio_factor_ = -1.0f;
 
+    //! Minimum rays parallax angle in degrees for monocular two-view triangulation
+    float triangulate_parallax_deg_thr_ = 1.0f;
+
+    //! Number of additional long-baseline covisible keyframes to include in landmark generation (0: disabled)
+    unsigned int num_long_baseline_covisibilities_ = 0;
+
+    //! Minimum baseline distance [m] for long-baseline covisible keyframe selection
+    double long_baseline_min_dist_ = 5.0;
+
     //! scale distance filter parameters
     const match::scale_distance_filter scale_dist_filter_;
 
