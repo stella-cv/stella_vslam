@@ -23,7 +23,10 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                          const unsigned int max_num_ransac_iter,
                          const unsigned int max_num_local_keyfrms,
                          const match::scale_distance_filter& scale_dist_filter,
-                         const match::distance_thresholds& desc_dist_thrs)
+                         const match::distance_thresholds& desc_dist_thrs,
+                         const bool use_idf_query,
+                         const float max_word_df_ratio,
+                         const unsigned int max_num_candidates)
     : min_num_bow_matches_(min_num_bow_matches), min_num_valid_obs_(min_num_valid_obs),
       bow_matcher_(bow_match_lowe_ratio, false, desc_dist_thrs), proj_matcher_(proj_match_lowe_ratio, false, scale_dist_filter, desc_dist_thrs),
       robust_matcher_(robust_match_lowe_ratio, false, desc_dist_thrs),
@@ -34,7 +37,13 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
       max_num_ransac_iter_(max_num_ransac_iter),
       max_num_local_keyfrms_(max_num_local_keyfrms),
       scale_dist_filter_(scale_dist_filter),
-      desc_dist_thrs_(desc_dist_thrs) {
+      desc_dist_thrs_(desc_dist_thrs),
+      use_idf_query_(use_idf_query),
+      max_word_df_ratio_(max_word_df_ratio),
+      max_num_candidates_(max_num_candidates) {
+    if (use_idf_query_ && max_num_candidates_ == 0) {
+        spdlog::warn("Relocalizer: use_idf_query is enabled but max_num_candidates is 0; relocalization will find no candidates");
+    }
     spdlog::debug("CONSTRUCT: module::relocalizer");
 }
 
@@ -54,7 +63,10 @@ relocalizer::relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_o
                   yaml_node["max_num_ransac_iter"].as<unsigned int>(30),
                   yaml_node["max_num_local_keyfrms"].as<unsigned int>(60),
                   scale_dist_filter,
-                  desc_dist_thrs) {
+                  desc_dist_thrs,
+                  yaml_node["use_idf_query"].as<bool>(false),
+                  yaml_node["max_word_df_ratio"].as<float>(0.15f),
+                  yaml_node["max_num_candidates"].as<unsigned int>(10)) {
 }
 
 relocalizer::~relocalizer() {
@@ -63,7 +75,9 @@ relocalizer::~relocalizer() {
 
 bool relocalizer::relocalize(data::bow_database* bow_db, data::frame& curr_frm) {
     // Acquire relocalization candidates
-    const auto reloc_candidates = bow_db->acquire_keyframes(curr_frm.bow_vec_, 0.0f, num_common_words_thr_ratio_);
+    const auto reloc_candidates = use_idf_query_
+                                      ? bow_db->acquire_keyframes_tfidf(curr_frm.bow_vec_, max_num_candidates_, max_word_df_ratio_)
+                                      : bow_db->acquire_keyframes(curr_frm.bow_vec_, 0.0f, num_common_words_thr_ratio_);
     if (reloc_candidates.empty()) {
         return false;
     }

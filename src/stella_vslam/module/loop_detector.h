@@ -100,6 +100,11 @@ public:
 
 private:
     /**
+     * Insert a candidate into loop_candidates_to_validate_ while preserving order and uniqueness
+     */
+    void insert_unique_candidate(const std::shared_ptr<data::keyframe>& keyfrm);
+
+    /**
      * called by detect_loop_candidates
      */
     bool detect_loop_candidates_impl();
@@ -124,7 +129,7 @@ private:
      * Select ONE candidate from the candidates via linear and nonlinear Sim3 validation
      */
     bool select_loop_candidate_via_Sim3(
-        const std::unordered_set<std::shared_ptr<data::keyframe>>& loop_candidates,
+        const std::vector<std::shared_ptr<data::keyframe>>& loop_candidates,
         std::shared_ptr<data::keyframe>& selected_candidate,
         g2o::Sim3& g2o_Sim3_world_to_curr,
         std::vector<std::shared_ptr<data::landmark>>& curr_match_lms_observed_in_cand) const;
@@ -173,6 +178,13 @@ private:
     //! Top n covisibilities to search (0 means disabled)
     unsigned int top_n_covisibilities_to_search_;
 
+    //! If true, use online TF-IDF stop-word-pruned top-K query instead of raw BoW score threshold
+    bool use_idf_query_ = false;
+    //! Maximum document frequency ratio for stop-word pruning in TF-IDF query
+    float max_word_df_ratio_ = 0.15f;
+    //! Maximum number of top-K candidates retrieved by TF-IDF query
+    unsigned int max_num_candidates_ = 5;
+
     //-----------------------------------------
     // variables for loop detection and correction
 
@@ -183,8 +195,8 @@ private:
 
     //! previously detected keyframe sets as loop candidate
     keyframe_sets cont_detected_keyfrm_sets_;
-    //! loop candidate for validation
-    std::unordered_set<std::shared_ptr<data::keyframe>> loop_candidates_to_validate_;
+    //! loop candidates for validation (ordered by descending score)
+    std::vector<std::shared_ptr<data::keyframe>> loop_candidates_to_validate_;
 
     //! matches between the keypoint indices of the current keyframe and the landmarks observed in the candidate
     std::vector<std::shared_ptr<data::landmark>> curr_match_lms_observed_in_cand_;
