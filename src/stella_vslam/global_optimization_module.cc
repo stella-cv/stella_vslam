@@ -52,6 +52,7 @@ global_optimization_module::global_optimization_module(data::map_database* map_d
     refine_min_viewing_cos_ = refine_node["min_viewing_cos"].as<float>(0.0f);
     refine_run_final_ba_ = refine_node["run_final_ba"].as<bool>(true);
     refine_final_ba_num_iter_ = refine_node["final_ba_num_iter"].as<unsigned int>(5);
+    refine_cull_redundant_kfs_ = refine_node["cull_redundant_kfs"].as<bool>(false);
     spdlog::debug("CONSTRUCT: global_optimization_module");
 }
 
@@ -962,47 +963,63 @@ void global_optimization_module::refine_map_impl() {
     spdlog::info("[REFINE_MAP] checked {} spatial KF pairs: merged {} duplicate LMs, added {} new observations",
                  num_pairs_checked, num_merged_dups, num_new_obs);
 
-    // Optional lightweight final Global BA to jointly refine fused landmarks and poses
-    if (refine_run_final_ba_ && refine_final_ba_num_iter_ > 0 && (num_merged_dups > 0 || num_new_obs > 0) && !valid_keyfrms.empty()) {
-        spdlog::info("[REFINE_MAP] start final global BA ({} iters)", refine_final_ba_num_iter_);
-        std::unordered_set<unsigned int> opt_kf_ids;
-        std::unordered_set<unsigned int> opt_lm_ids;
-        std::unordered_set<unsigned int> opt_mkr_ids;
-        eigen_alloc_unord_map<unsigned int, Vec3_t> lm_pos_after;
-        eigen_alloc_unord_map<unsigned int, Mat44_t> kf_pose_after;
-        eigen_alloc_unord_map<unsigned int, std::array<Vec3_t, 4>> mkr_pos_after;
+    unsigned int num_culled_kfs = 0;
+    if (refine_cull_redundant_kfs_ && mapper_) {
+        num_culled_kfs = mapper_->remove_redundant_keyframes_global();
+        if (num_culled_kfs > 0) {
+            valid_keyfrms.erase(
+                std::remove_if(valid_keyfrms.begin(), valid_keyfrms.end(),
+                               [](const std::shared_ptr<data::keyframe>& kf) {
+                                   return !kf || kf->will_be_erased();
+                               }),
+                valid_keyfrms.end());
+        }
+        spdlog::info("[REFINE_MAP] culled {} redundant keyframes", num_culled_kfs);
+    }
 
+    // Optional lightweight final Global BA to jointly refine fused landmarks and poses
+    if (refine_run_final_ba_ && refine_final_ba_num_iter_ > 0 && (num_merged_dups > 0 || num_new_obs > 0 || num_culled_kfs > 0) && valid_keyfrms.size() >= 2) {
         const auto root_kf = valid_keyfrms.front()->graph_node_->get_spanning_root();
-        const auto global_BA = optimize::global_bundle_adjuster(refine_final_ba_num_iter_, use_huber_kernel_, false);
-        bool ok = global_BA.optimize(root_kf->graph_node_->get_keyframes_from_root(),
-                                     opt_kf_ids, opt_lm_ids, opt_mkr_ids,
-                                     lm_pos_after, kf_pose_after, mkr_pos_after);
-        if (ok) {
-            std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
-            for (const auto& kf : valid_keyfrms) {
-                if (opt_kf_ids.count(kf->id_)) {
-                    kf->set_pose_cw(kf_pose_after.at(kf->id_));
-                }
-            }
-            const auto all_lms = map_db_->get_all_landmarks();
-            for (const auto& lm : all_lms) {
-                if (lm && !lm->will_be_erased() && opt_lm_ids.count(lm->id_)) {
-                    lm->set_pos_in_world(lm_pos_after.at(lm->id_));
-                    if (!lm->has_valid_prediction_parameters()) {
-                        lm->update_mean_normal_and_obs_scale_variance();
+        if (root_kf) {
+            spdlog::info("[REFINE_MAP] start final global BA ({} iters)", refine_final_ba_num_iter_);
+            std::unordered_set<unsigned int> opt_kf_ids;
+            std::unordered_set<unsigned int> opt_lm_ids;
+            std::unordered_set<unsigned int> opt_mkr_ids;
+            eigen_alloc_unord_map<unsigned int, Vec3_t> lm_pos_after;
+            eigen_alloc_unord_map<unsigned int, Mat44_t> kf_pose_after;
+            eigen_alloc_unord_map<unsigned int, std::array<Vec3_t, 4>> mkr_pos_after;
+
+            const auto global_BA = optimize::global_bundle_adjuster(refine_final_ba_num_iter_, use_huber_kernel_, false);
+            bool ok = global_BA.optimize(root_kf->graph_node_->get_keyframes_from_root(),
+                                         opt_kf_ids, opt_lm_ids, opt_mkr_ids,
+                                         lm_pos_after, kf_pose_after, mkr_pos_after);
+            if (ok) {
+                std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+                for (const auto& kf : valid_keyfrms) {
+                    if (opt_kf_ids.count(kf->id_)) {
+                        kf->set_pose_cw(kf_pose_after.at(kf->id_));
                     }
                 }
-            }
-            for (const auto& mkr : map_db_->get_all_markers()) {
-                if (mkr && opt_mkr_ids.count(mkr->id_)) {
-                    const auto& new_corners = mkr_pos_after.at(mkr->id_);
-                    for (size_t c = 0; c < 4; ++c) {
-                        mkr->corners_pos_w_[c] = new_corners[c];
+                const auto all_lms = map_db_->get_all_landmarks();
+                for (const auto& lm : all_lms) {
+                    if (lm && !lm->will_be_erased() && opt_lm_ids.count(lm->id_)) {
+                        lm->set_pos_in_world(lm_pos_after.at(lm->id_));
+                        if (!lm->has_valid_prediction_parameters()) {
+                            lm->update_mean_normal_and_obs_scale_variance();
+                        }
                     }
                 }
+                for (const auto& mkr : map_db_->get_all_markers()) {
+                    if (mkr && opt_mkr_ids.count(mkr->id_)) {
+                        const auto& new_corners = mkr_pos_after.at(mkr->id_);
+                        for (size_t c = 0; c < 4; ++c) {
+                            mkr->corners_pos_w_[c] = new_corners[c];
+                        }
+                    }
+                }
+                spdlog::info("[REFINE_MAP] finish final global BA (optimized {} KFs, {} LMs)",
+                             opt_kf_ids.size(), opt_lm_ids.size());
             }
-            spdlog::info("[REFINE_MAP] finish final global BA (optimized {} KFs, {} LMs)",
-                         opt_kf_ids.size(), opt_lm_ids.size());
         }
     }
 

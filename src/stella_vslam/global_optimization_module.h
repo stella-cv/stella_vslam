@@ -295,6 +295,7 @@ private:
     float refine_min_viewing_cos_ = 0.0f;
     bool refine_run_final_ba_ = true;
     unsigned int refine_final_ba_num_iter_ = 5;
+    bool refine_cull_redundant_kfs_ = false;
     std::atomic<bool> post_ba_refinement_running_{false};
 
     //! scale distance filter parameters

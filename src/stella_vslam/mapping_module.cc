@@ -169,6 +169,15 @@ void mapping_module::abort_local_BA() {
     abort_local_BA_ = true;
 }
 
+unsigned int mapping_module::remove_redundant_keyframes_global() const {
+    if (!local_map_cleaner_) {
+        return 0;
+    }
+    const bool protect_recent = (cur_keyfrm_ != nullptr);
+    const unsigned int cur_kf_id = protect_recent ? cur_keyfrm_->id_ : 0u;
+    return local_map_cleaner_->remove_redundant_keyframes_global(cur_kf_id, protect_recent, 0u);
+}
+
 void mapping_module::mapping_with_new_keyframe() {
     // dequeue
     {
