@@ -232,30 +232,20 @@ void mapping_module::mapping_with_new_keyframe() {
     }
 
     if (erase_temporal_keyframes_) {
+        const unsigned int fixed_kf_thr = map_db_->get_fixed_keyframe_id_threshold();
         for (const auto& keyfrm : map_db_->get_all_keyframes()) {
-            if (keyfrm->id_ <= map_db_->get_fixed_keyframe_id_threshold()) {
+            if (!keyfrm || keyfrm->will_be_erased() || keyfrm->graph_node_->is_spanning_root()) {
+                continue;
+            }
+            // Base-map keyframes occupy [0, fixed_kf_thr); set_fixed_keyframe_id_threshold() assigns next_keyframe_id_.
+            if (keyfrm->id_ < fixed_kf_thr) {
                 continue;
             }
 
-            // erase temporal keyframes after a period of time
-            if (keyfrm->id_ > map_db_->get_fixed_keyframe_id_threshold()
-                && cur_keyfrm_->id_ > keyfrm->id_ + num_temporal_keyframes_) {
-                const auto cur_landmarks = keyfrm->get_landmarks();
+            // erase temporal keyframes after a period of time (overflow-safe)
+            if (cur_keyfrm_->id_ > keyfrm->id_
+                && (cur_keyfrm_->id_ - keyfrm->id_) > num_temporal_keyframes_) {
                 keyfrm->prepare_for_erasing(map_db_, bow_db_);
-                for (const auto& lm : cur_landmarks) {
-                    if (!lm) {
-                        continue;
-                    }
-                    if (lm->will_be_erased()) {
-                        continue;
-                    }
-                    if (!lm->has_representative_descriptor()) {
-                        lm->compute_descriptor();
-                    }
-                    if (!lm->has_valid_prediction_parameters()) {
-                        lm->update_mean_normal_and_obs_scale_variance();
-                    }
-                }
             }
         }
     }
