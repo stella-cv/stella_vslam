@@ -663,8 +663,12 @@ bool global_optimization_module::reset_is_requested() const {
 void global_optimization_module::reset() {
     std::lock_guard<std::mutex> lock(mtx_reset_);
     spdlog::info("reset global optimization module");
-    keyfrms_queue_.clear();
-    loop_detector_->set_loop_correct_keyframe_id(0);
+    {
+        std::lock_guard<std::mutex> lock_queue(mtx_keyfrm_queue_);
+        keyfrms_queue_.clear();
+    }
+    cur_keyfrm_.reset();
+    loop_detector_->reset();
     reset_is_requested_ = false;
     promise_reset_.set_value();
     promise_reset_ = std::promise<void>();

@@ -11,6 +11,8 @@
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/util/fancy_index.h"
 
+#include <cmath>
+#include <queue>
 #include <spdlog/spdlog.h>
 
 namespace stella_vslam {
@@ -75,8 +77,10 @@ void loop_detector::add_loop_candidate(const std::shared_ptr<data::keyframe>& ke
 
 bool loop_detector::detect_loop_candidates_impl() {
     // if the loop detector is disabled or the loop has been corrected recently,
-    // cannot perfrom the loop correction
-    if (!loop_detector_is_enabled_ || cur_keyfrm_->id_ < prev_loop_correct_keyfrm_id_ + 10) {
+    // cannot perform the loop correction
+    if (!loop_detector_is_enabled_
+        || cur_keyfrm_->id_ < prev_loop_correct_keyfrm_id_
+        || (cur_keyfrm_->id_ - prev_loop_correct_keyfrm_id_) < 10) {
         return false;
     }
 
@@ -95,12 +99,12 @@ bool loop_detector::detect_loop_candidates_impl() {
         keyfrms_to_reject.insert(cur_keyfrm_);
     }
     else {
-        std::vector<std::pair<std::shared_ptr<data::keyframe>, int>> targets;
-        targets.emplace_back(cur_keyfrm_, 0);
+        std::queue<std::pair<std::shared_ptr<data::keyframe>, int>> targets;
+        targets.emplace(cur_keyfrm_, 0);
         keyfrms_to_reject.insert(cur_keyfrm_);
         while (!targets.empty()) {
-            auto keyfrm_distance_pair = targets.back();
-            targets.pop_back();
+            auto keyfrm_distance_pair = targets.front();
+            targets.pop();
             auto& keyfrm = keyfrm_distance_pair.first;
             auto& distance = keyfrm_distance_pair.second;
             if (distance + 1 < min_distance_on_graph_) {
@@ -108,23 +112,23 @@ bool loop_detector::detect_loop_candidates_impl() {
                 const auto parent = keyfrm->graph_node_->get_spanning_parent();
                 if (parent && !static_cast<bool>(keyfrms_to_reject.count(parent))) {
                     keyfrms_to_reject.insert(parent);
-                    targets.emplace_back(parent, distance + 1);
+                    targets.emplace(parent, distance + 1);
                 }
                 // search loop_edges
                 for (const auto& node : keyfrm->graph_node_->get_loop_edges()) {
-                    if (static_cast<bool>(keyfrms_to_reject.count(node))) {
+                    if (!node || static_cast<bool>(keyfrms_to_reject.count(node))) {
                         continue;
                     }
                     keyfrms_to_reject.insert(node);
-                    targets.emplace_back(node, distance + 1);
+                    targets.emplace(node, distance + 1);
                 }
                 // search children
                 for (const auto& child : keyfrm->graph_node_->get_spanning_children()) {
-                    if (static_cast<bool>(keyfrms_to_reject.count(child))) {
+                    if (!child || static_cast<bool>(keyfrms_to_reject.count(child))) {
                         continue;
                     }
                     keyfrms_to_reject.insert(child);
-                    targets.emplace_back(child, distance + 1);
+                    targets.emplace(child, distance + 1);
                 }
             }
         }
@@ -508,13 +512,13 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std:
         // Apply projection match again, then set the 2D-3D matches
         auto num_additional = projection_matcher.match_frame_and_keyframe(optimized_pose1, cur_keyfrm_->camera_, cur_keyfrm_->frm_obs_,
                                                                           cur_keyfrm_->orb_params_, curr_match_lms_observed_in_cand,
-                                                                          candidate, already_found_landmarks, 3, desc_dist_thrs_.mid());
+                                                                          candidate, already_found_landmarks1, 3, desc_dist_thrs_.mid());
 
         const unsigned int min_num_valid_obs2 = 40;
         // Discard if the number of the observations is less than the threshold
         if (num_valid_obs1 + num_additional < min_num_valid_obs2) {
             spdlog::debug("3. Number of matches ({}) < threshold ({})", num_valid_obs1 + num_additional, min_num_valid_obs2);
-            return false;
+            continue;
         }
 
         // Perform optimization again
@@ -527,7 +531,7 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std:
         // Discard if falling below the threshold
         if (num_valid_obs2 < min_num_valid_obs2) {
             spdlog::debug("3. Number of inliers ({}) < threshold ({})", num_valid_obs2, min_num_valid_obs2);
-            return false;
+            continue;
         }
 
         // Reject outliers
@@ -575,6 +579,10 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std:
         const Vec3_t trans_12 = -rot_12 * candidate->get_trans_cw() + trans_1w_in_cand;
         std::sort(scales.begin(), scales.end());
         const float scale_12 = scales[(scales.size() - 1) / 2];
+        if (!std::isfinite(scale_12) || scale_12 <= 0.0f) {
+            spdlog::debug("reject loop candidate {} - {}: invalid initial scale_12={}", candidate->id_, cur_keyfrm_->id_, scale_12);
+            continue;
+        }
 
         // perforn non-linear optimization of the estimated Sim3
 
@@ -587,6 +595,11 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::unordered_set<std:
 
         // check the threshold
         if (num_optimized_inliers < num_optimized_inliers_thr_) {
+            continue;
+        }
+        const double opt_scale = g2o_sim3_12.scale();
+        if (!std::isfinite(opt_scale) || opt_scale <= 0.0) {
+            spdlog::debug("reject loop candidate {} - {}: invalid optimized scale={}", candidate->id_, cur_keyfrm_->id_, opt_scale);
             continue;
         }
 
@@ -621,6 +634,17 @@ std::vector<std::shared_ptr<data::landmark>> loop_detector::current_matched_land
 
 void loop_detector::set_loop_correct_keyframe_id(const unsigned int loop_correct_keyfrm_id) {
     prev_loop_correct_keyfrm_id_ = loop_correct_keyfrm_id;
+    cont_detected_keyfrm_sets_.clear();
+}
+
+void loop_detector::reset() {
+    prev_loop_correct_keyfrm_id_ = 0;
+    cont_detected_keyfrm_sets_.clear();
+    loop_candidates_to_validate_.clear();
+    cur_keyfrm_.reset();
+    selected_candidate_.reset();
+    curr_match_lms_observed_in_cand_.clear();
+    curr_match_lms_observed_in_cand_covis_.clear();
 }
 
 } // namespace module
