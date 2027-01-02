@@ -11,6 +11,7 @@
 #include "stella_vslam/util/converter.h"
 #include "stella_vslam/util/fancy_index.h"
 
+#include <algorithm>
 #include <cmath>
 #include <queue>
 #include <spdlog/spdlog.h>
@@ -35,10 +36,22 @@ loop_detector::loop_detector(data::bow_database* bow_db, data::bow_vocabulary* b
       use_idf_query_(yaml_node["use_idf_query"].as<bool>(false)),
       max_word_df_ratio_(yaml_node["max_word_df_ratio"].as<float>(0.15f)),
       max_num_candidates_(yaml_node["max_num_candidates"].as<unsigned int>(5)),
+      min_scale_ratio_(yaml_node["min_scale_ratio"].as<double>(0.0)),
+      max_scale_ratio_(yaml_node["max_scale_ratio"].as<double>(0.0)),
+      min_loop_interval_kfs_(yaml_node["min_loop_interval_kfs"].as<unsigned int>(10)),
+      min_consistent_sim3_kfs_(yaml_node["min_consistent_sim3_kfs"].as<unsigned int>(1)),
+      sim3_consistency_window_kfs_(yaml_node["sim3_consistency_window_kfs"].as<unsigned int>(12)),
+      sim3_consistency_max_pos_diff_(yaml_node["sim3_consistency_max_pos_diff"].as<double>(1.5)),
+      sim3_consistency_max_rot_deg_(yaml_node["sim3_consistency_max_rot_deg"].as<double>(8.0)),
+      sim3_consistency_max_scale_diff_(yaml_node["sim3_consistency_max_scale_diff"].as<double>(0.15)),
       use_fixed_seed_(yaml_node["use_fixed_seed"].as<bool>(false)),
       num_common_words_thr_ratio_(yaml_node["num_common_words_thr_ratio"].as<float>(0.8f)),
       scale_dist_filter_(scale_dist_filter),
       desc_dist_thrs_(desc_dist_thrs) {
+    if (min_scale_ratio_ > 0.0 && max_scale_ratio_ > 0.0 && min_scale_ratio_ > max_scale_ratio_) {
+        spdlog::warn("LoopDetector: min_scale_ratio ({}) > max_scale_ratio ({}); all loop candidates will be rejected",
+                     min_scale_ratio_, max_scale_ratio_);
+    }
     spdlog::debug("CONSTRUCT: loop_detector");
 }
 
@@ -72,6 +85,8 @@ void loop_detector::insert_unique_candidate(const std::shared_ptr<data::keyframe
 }
 
 bool loop_detector::detect_loop_candidates() {
+    skip_temporal_consistency_ = false;
+    ++cur_keyfrm_seq_idx_;
     auto succeeded = detect_loop_candidates_impl();
     // register to the BoW database
     bow_db_->add_keyframe(cur_keyfrm_);
@@ -79,6 +94,7 @@ bool loop_detector::detect_loop_candidates() {
 }
 
 void loop_detector::add_loop_candidate(const std::shared_ptr<data::keyframe>& keyfrm) {
+    skip_temporal_consistency_ = true;
     if (top_n_covisibilities_to_search_ > 0) {
         insert_unique_candidate(keyfrm);
         auto covisibilities = keyfrm->graph_node_->get_top_n_covisibilities(top_n_covisibilities_to_search_);
@@ -94,9 +110,10 @@ void loop_detector::add_loop_candidate(const std::shared_ptr<data::keyframe>& ke
 bool loop_detector::detect_loop_candidates_impl() {
     // if the loop detector is disabled or the loop has been corrected recently,
     // cannot perform the loop correction
+    const unsigned int min_interval = has_prev_loop_correction_ ? min_loop_interval_kfs_ : 10;
     if (!loop_detector_is_enabled_
         || cur_keyfrm_->id_ < prev_loop_correct_keyfrm_id_
-        || (cur_keyfrm_->id_ - prev_loop_correct_keyfrm_id_) < 10) {
+        || (cur_keyfrm_->id_ - prev_loop_correct_keyfrm_id_) < min_interval) {
         return false;
     }
 
@@ -166,7 +183,9 @@ bool loop_detector::detect_loop_candidates_impl() {
     }
 
     loop_candidates_to_validate_.clear();
-    if (use_idf_query_ && min_continuity_ == 0) {
+    if (use_idf_query_ && (min_consistent_sim3_kfs_ > 1 || min_continuity_ == 0)) {
+        // When using top-K TF-IDF retrieval with multi-KF Sim3 consistency (or min_continuity == 0),
+        // validate top-K candidates directly in descending TF-IDF score order.
         for (const auto& cand : init_loop_candidates) {
             insert_unique_candidate(cand);
         }
@@ -299,13 +318,59 @@ bool loop_detector::validate_candidates_impl() {
 
     spdlog::debug("acquired {} matches after projection-match", num_final_matches);
 
-    if (num_final_matches_thr_ <= num_final_matches) {
-        return true;
-    }
-    else {
+    if (num_final_matches < num_final_matches_thr_) {
         spdlog::debug("destruct loop candidate because enough matches not acquired (< {})", num_final_matches_thr_);
         return false;
     }
+
+    // 3. Multi-KF temporal Sim3 consistency verification (for automatic loop detection)
+    if (!skip_temporal_consistency_ && min_consistent_sim3_kfs_ > 1) {
+        const g2o::Sim3 T_curr_w_open(cur_keyfrm_->get_rot_cw(), cur_keyfrm_->get_trans_cw(), 1.0);
+        const g2o::Sim3 delta_sim3 = g2o_Sim3_world_to_curr_.inverse() * T_curr_w_open;
+        const Vec3_t t_wc_open = cur_keyfrm_->get_trans_wc();
+
+        while (!recent_sim3_detections_.empty()
+               && (cur_keyfrm_seq_idx_ - recent_sim3_detections_.front().seq_idx_) > sim3_consistency_window_kfs_) {
+            recent_sim3_detections_.pop_front();
+        }
+
+        unsigned int consistent_cnt = 1;
+        for (const auto& prev : recent_sim3_detections_) {
+            const Vec3_t p1 = delta_sim3.map(t_wc_open);
+            const Vec3_t p2 = prev.delta_sim3_.map(t_wc_open);
+            const double pos_diff = (p1 - p2).norm();
+
+            const Mat33_t dR = delta_sim3.rotation().toRotationMatrix().transpose()
+                               * prev.delta_sim3_.rotation().toRotationMatrix();
+            const double cos_angle = std::max(-1.0, std::min(1.0, (dR.trace() - 1.0) * 0.5));
+            const double rot_diff_deg = std::acos(cos_angle) * 180.0 / M_PI;
+
+            const double scale_diff = std::abs(std::log(delta_sim3.scale() / prev.delta_sim3_.scale()));
+
+            if (pos_diff <= sim3_consistency_max_pos_diff_
+                && rot_diff_deg <= sim3_consistency_max_rot_deg_
+                && scale_diff <= sim3_consistency_max_scale_diff_) {
+                ++consistent_cnt;
+            }
+        }
+
+        sim3_detection_record rec;
+        rec.seq_idx_ = cur_keyfrm_seq_idx_;
+        rec.delta_sim3_ = delta_sim3;
+        recent_sim3_detections_.push_back(rec);
+
+        if (consistent_cnt < min_consistent_sim3_kfs_) {
+            spdlog::debug("loop candidate {} - {} waiting for temporal Sim3 consistency ({}/{}, scale={:.3f}, matches={})",
+                          selected_candidate_->id_, cur_keyfrm_->id_, consistent_cnt, min_consistent_sim3_kfs_,
+                          g2o_Sim3_world_to_curr_.scale(), num_final_matches);
+            return false;
+        }
+        spdlog::info("confirmed loop candidate {} - {} via multi-KF Sim3 consistency ({}/{}, scale={:.3f}, matches={})",
+                     selected_candidate_->id_, cur_keyfrm_->id_, consistent_cnt, min_consistent_sim3_kfs_,
+                     g2o_Sim3_world_to_curr_.scale(), num_final_matches);
+    }
+
+    return true;
 }
 
 float loop_detector::compute_min_score_in_covisibilities(const std::shared_ptr<data::keyframe>& keyfrm) const {
@@ -608,6 +673,12 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::vector<std::shared
             spdlog::debug("reject loop candidate {} - {}: invalid initial scale_12={}", candidate->id_, cur_keyfrm_->id_, scale_12);
             continue;
         }
+        if ((min_scale_ratio_ > 0.0 && static_cast<double>(scale_12) < min_scale_ratio_)
+            || (max_scale_ratio_ > 0.0 && static_cast<double>(scale_12) > max_scale_ratio_)) {
+            spdlog::debug("reject loop candidate {} - {}: initial scale_12={:.3f} outside [{:.3f}, {:.3f}]",
+                          candidate->id_, cur_keyfrm_->id_, scale_12, min_scale_ratio_, max_scale_ratio_);
+            continue;
+        }
 
         // perforn non-linear optimization of the estimated Sim3
 
@@ -625,6 +696,12 @@ bool loop_detector::select_loop_candidate_via_Sim3(const std::vector<std::shared
         const double opt_scale = g2o_sim3_12.scale();
         if (!std::isfinite(opt_scale) || opt_scale <= 0.0) {
             spdlog::debug("reject loop candidate {} - {}: invalid optimized scale={}", candidate->id_, cur_keyfrm_->id_, opt_scale);
+            continue;
+        }
+        if ((min_scale_ratio_ > 0.0 && opt_scale < min_scale_ratio_)
+            || (max_scale_ratio_ > 0.0 && opt_scale > max_scale_ratio_)) {
+            spdlog::debug("reject loop candidate {} - {}: optimized scale={:.3f} outside [{:.3f}, {:.3f}]",
+                          candidate->id_, cur_keyfrm_->id_, opt_scale, min_scale_ratio_, max_scale_ratio_);
             continue;
         }
 
@@ -659,11 +736,17 @@ std::vector<std::shared_ptr<data::landmark>> loop_detector::current_matched_land
 
 void loop_detector::set_loop_correct_keyframe_id(const unsigned int loop_correct_keyfrm_id) {
     prev_loop_correct_keyfrm_id_ = loop_correct_keyfrm_id;
+    has_prev_loop_correction_ = true;
+    recent_sim3_detections_.clear();
     cont_detected_keyfrm_sets_.clear();
 }
 
 void loop_detector::reset() {
     prev_loop_correct_keyfrm_id_ = 0;
+    has_prev_loop_correction_ = false;
+    cur_keyfrm_seq_idx_ = 0;
+    skip_temporal_consistency_ = false;
+    recent_sim3_detections_.clear();
     cont_detected_keyfrm_sets_.clear();
     loop_candidates_to_validate_.clear();
     cur_keyfrm_.reset();
