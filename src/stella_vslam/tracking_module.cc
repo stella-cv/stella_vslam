@@ -20,6 +20,35 @@
 
 namespace stella_vslam {
 
+namespace {
+
+bool is_temporal_landmark(const std::shared_ptr<data::landmark>& lm,
+                          const unsigned int fixed_keyframe_id_threshold) {
+    if (!lm || fixed_keyframe_id_threshold == 0) {
+        return false;
+    }
+    const auto observations = lm->get_observations();
+    unsigned int valid_observations = 0;
+    unsigned int temporal_observations = 0;
+    for (const auto& obs : observations) {
+        const auto keyfrm = obs.first.lock();
+        if (!keyfrm) {
+            continue;
+        }
+        ++valid_observations;
+        if (keyfrm->id_ >= fixed_keyframe_id_threshold) {
+            ++temporal_observations;
+        }
+    }
+    if (valid_observations == 0) {
+        return false;
+    }
+    constexpr double temporal_ratio_thr = 0.5;
+    return static_cast<double>(temporal_observations) / static_cast<double>(valid_observations) > temporal_ratio_thr;
+}
+
+} // namespace
+
 tracking_module::tracking_module(const std::shared_ptr<config>& cfg, camera::base* camera, data::map_database* map_db,
                                  data::bow_vocabulary* bow_vocab, data::bow_database* bow_db,
                                  const match::scale_distance_filter& scale_dist_filter,
@@ -279,7 +308,8 @@ bool tracking_module::track_local_map(unsigned int& num_tracked_lms,
     succeeded = update_local_map(fixed_keyframe_id_threshold, num_temporal_keyfrms);
 
     if (succeeded) {
-        succeeded = search_local_landmarks(fixed_keyframe_id_threshold);
+        // Pass 1 tracks against both fixed and temporal local landmarks
+        succeeded = search_local_landmarks(0);
     }
 
     if (succeeded) {
@@ -297,18 +327,44 @@ bool tracking_module::track_local_map_without_temporal_keyframes(unsigned int& n
                                                                  unsigned int& num_reliable_lms,
                                                                  const unsigned int min_num_obs_thr,
                                                                  const unsigned int fixed_keyframe_id_threshold) {
-    bool succeeded = false;
     SPDLOG_TRACE("tracking_module: update_local_map without temporal keyframes (curr_frm_={})", curr_frm_.id_);
-    succeeded = search_local_landmarks(fixed_keyframe_id_threshold);
 
-    if (enable_temporal_keyframe_only_tracking_ && !succeeded) {
-        SPDLOG_TRACE("temporal keyframe only tracking (curr_frm_={})", curr_frm_.id_);
-        return true;
+    // Preserve Pass 1 (with temporal keyframes) state in case fixed-only tracking falls back
+    const Mat44_t pose_with_temporal = curr_frm_.get_pose_cw();
+    const auto lms_with_temporal = curr_frm_.get_landmarks();
+    const unsigned int num_tracked_with_temporal = num_tracked_lms;
+    const unsigned int num_reliable_with_temporal = num_reliable_lms;
+
+    // Remove temporal landmarks from curr_frm_ so fixed-only optimization is evaluated cleanly
+    unsigned int num_fixed_obs = 0;
+    for (unsigned int idx = 0; idx < lms_with_temporal.size(); ++idx) {
+        const auto& lm = lms_with_temporal.at(idx);
+        if (!lm || lm->will_be_erased()) {
+            continue;
+        }
+        if (is_temporal_landmark(lm, fixed_keyframe_id_threshold)) {
+            curr_frm_.erase_landmark_with_index(idx);
+        }
+        else {
+            ++num_fixed_obs;
+        }
     }
 
-    if (succeeded) {
+    // Project any additional fixed landmarks not already observed in curr_frm_
+    const bool found_extra_fixed = search_local_landmarks(fixed_keyframe_id_threshold);
+    bool succeeded = false;
+    if (found_extra_fixed || num_fixed_obs > 0) {
         SPDLOG_TRACE("tracking_module: optimize_current_frame_with_local_map without temporal keyframes (curr_frm_={})", curr_frm_.id_);
         succeeded = optimize_current_frame_with_local_map(num_tracked_lms, num_reliable_lms, min_num_obs_thr);
+    }
+
+    if (!succeeded && enable_temporal_keyframe_only_tracking_) {
+        SPDLOG_TRACE("temporal keyframe only tracking (curr_frm_={})", curr_frm_.id_);
+        curr_frm_.set_pose_cw(pose_with_temporal);
+        curr_frm_.set_landmarks(lms_with_temporal);
+        num_tracked_lms = num_tracked_with_temporal;
+        num_reliable_lms = num_reliable_with_temporal;
+        return true;
     }
 
     if (!succeeded) {
@@ -583,20 +639,8 @@ bool tracking_module::search_local_landmarks(unsigned int fixed_keyframe_id_thre
         if (lm->will_be_erased()) {
             continue;
         }
-        if (fixed_keyframe_id_threshold > 0) {
-            const auto observations = lm->get_observations();
-            unsigned int temporal_observations = 0;
-            for (auto obs : observations) {
-                auto keyfrm = obs.first.lock();
-                if (keyfrm->id_ >= fixed_keyframe_id_threshold) {
-                    ++temporal_observations;
-                }
-            }
-            const double temporal_ratio_thr = 0.5;
-            double temporal_ratio = static_cast<double>(temporal_observations) / observations.size();
-            if (temporal_ratio > temporal_ratio_thr) {
-                continue;
-            }
+        if (fixed_keyframe_id_threshold > 0 && is_temporal_landmark(lm, fixed_keyframe_id_threshold)) {
+            continue;
         }
 
         // check the observability

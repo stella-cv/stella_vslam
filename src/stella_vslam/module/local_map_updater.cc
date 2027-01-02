@@ -77,6 +77,9 @@ auto local_map_updater::count_num_shared_lms(
         const auto observations = lm->get_observations();
         for (auto obs : observations) {
             auto keyfrm = obs.first.lock();
+            if (!keyfrm) {
+                continue;
+            }
             ++keyfrm_to_num_shared_lms[keyfrm];
         }
     }
@@ -135,7 +138,7 @@ auto local_map_updater::find_first_local_keyframes(
             nearest_covisibility_ = keyfrm;
         }
 
-        if (max_num_local_keyfrms_ <= first_local_keyfrms.size() + num_temporal_keyfrms) {
+        if (max_num_local_keyfrms_ + num_temporal_keyfrms <= first_local_keyfrms.size()) {
             break;
         }
     }
@@ -160,19 +163,19 @@ auto local_map_updater::find_second_local_keyframes(const std::vector<std::share
         if (keyfrm->will_be_erased()) {
             return false;
         }
-        if (keyframe_id_threshold > 0 && keyfrm->id_ >= keyframe_id_threshold) {
-            ++num_temporal_keyfrms;
-        }
         // avoid duplication
         if (already_found_keyfrm_ids.count(keyfrm->id_)) {
             return false;
+        }
+        if (keyframe_id_threshold > 0 && keyfrm->id_ >= keyframe_id_threshold) {
+            ++num_temporal_keyfrms;
         }
         already_found_keyfrm_ids.insert(keyfrm->id_);
         second_local_keyfrms.push_back(keyfrm);
         return true;
     };
     for (auto iter = first_local_keyframes.cbegin(); iter != first_local_keyframes.cend(); ++iter) {
-        if (max_num_local_keyfrms_ <= first_local_keyframes.size() + second_local_keyfrms.size() + num_temporal_keyfrms) {
+        if (max_num_local_keyfrms_ + num_temporal_keyfrms <= first_local_keyframes.size() + second_local_keyfrms.size()) {
             break;
         }
 
@@ -182,7 +185,7 @@ auto local_map_updater::find_second_local_keyframes(const std::vector<std::share
         const auto neighbors = keyfrm->graph_node_->get_top_n_covisibilities(10);
         for (const auto& neighbor : neighbors) {
             add_second_local_keyframe(neighbor);
-            if (max_num_local_keyfrms_ <= first_local_keyframes.size() + second_local_keyfrms.size() + num_temporal_keyfrms) {
+            if (max_num_local_keyfrms_ + num_temporal_keyfrms <= first_local_keyframes.size() + second_local_keyfrms.size()) {
                 return second_local_keyfrms;
             }
         }
@@ -191,7 +194,7 @@ auto local_map_updater::find_second_local_keyframes(const std::vector<std::share
         const auto spanning_children = keyfrm->graph_node_->get_spanning_children();
         for (const auto& child : spanning_children) {
             add_second_local_keyframe(child);
-            if (max_num_local_keyfrms_ <= first_local_keyframes.size() + second_local_keyfrms.size() + num_temporal_keyfrms) {
+            if (max_num_local_keyfrms_ + num_temporal_keyfrms <= first_local_keyframes.size() + second_local_keyfrms.size()) {
                 return second_local_keyfrms;
             }
         }
