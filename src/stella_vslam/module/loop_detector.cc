@@ -12,6 +12,7 @@
 #include "stella_vslam/util/fancy_index.h"
 
 #include <cmath>
+#include <queue>
 #include <spdlog/spdlog.h>
 
 namespace stella_vslam {
@@ -96,12 +97,12 @@ bool loop_detector::detect_loop_candidates_impl() {
         keyfrms_to_reject.insert(cur_keyfrm_);
     }
     else {
-        std::vector<std::pair<std::shared_ptr<data::keyframe>, int>> targets;
-        targets.emplace_back(cur_keyfrm_, 0);
+        std::queue<std::pair<std::shared_ptr<data::keyframe>, int>> targets;
+        targets.emplace(cur_keyfrm_, 0);
         keyfrms_to_reject.insert(cur_keyfrm_);
         while (!targets.empty()) {
-            auto keyfrm_distance_pair = targets.back();
-            targets.pop_back();
+            auto keyfrm_distance_pair = targets.front();
+            targets.pop();
             auto& keyfrm = keyfrm_distance_pair.first;
             auto& distance = keyfrm_distance_pair.second;
             if (distance + 1 < min_distance_on_graph_) {
@@ -109,23 +110,23 @@ bool loop_detector::detect_loop_candidates_impl() {
                 const auto parent = keyfrm->graph_node_->get_spanning_parent();
                 if (parent && !static_cast<bool>(keyfrms_to_reject.count(parent))) {
                     keyfrms_to_reject.insert(parent);
-                    targets.emplace_back(parent, distance + 1);
+                    targets.emplace(parent, distance + 1);
                 }
                 // search loop_edges
                 for (const auto& node : keyfrm->graph_node_->get_loop_edges()) {
-                    if (static_cast<bool>(keyfrms_to_reject.count(node))) {
+                    if (!node || static_cast<bool>(keyfrms_to_reject.count(node))) {
                         continue;
                     }
                     keyfrms_to_reject.insert(node);
-                    targets.emplace_back(node, distance + 1);
+                    targets.emplace(node, distance + 1);
                 }
                 // search children
                 for (const auto& child : keyfrm->graph_node_->get_spanning_children()) {
-                    if (static_cast<bool>(keyfrms_to_reject.count(child))) {
+                    if (!child || static_cast<bool>(keyfrms_to_reject.count(child))) {
                         continue;
                     }
                     keyfrms_to_reject.insert(child);
-                    targets.emplace_back(child, distance + 1);
+                    targets.emplace(child, distance + 1);
                 }
             }
         }
