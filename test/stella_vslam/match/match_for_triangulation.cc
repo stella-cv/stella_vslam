@@ -149,3 +149,64 @@ TEST(match_for_triangulation, unambiguous_pair_accepted_regardless_of_candidate_
     ASSERT_EQ(robust_ba.size(), 1u);
     EXPECT_EQ(robust_ba[0].second, 1u);
 }
+
+TEST(match_for_triangulation, epipolar_and_epipole_prefiltering_skip_invalid_candidates) {
+    triangulation_match_fixture fx;
+    auto kf1 = make_test_keyframe(0, fx.pose_1w, &fx.camera, &fx.orb_params, {0}, {fx.bearing_1});
+
+    // Candidate 0: identical descriptor (dist=0), but off the epipolar plane (large y offset)
+    const Vec3_t off_epi_bearing = Vec3_t(0.0, 0.8, 0.6).normalized();
+    // Candidate 1: identical descriptor (dist=0), aligned with the epipole (-1, 0, 0) in camera 2
+    Vec3_t epipole_in_2;
+    ASSERT_TRUE(fx.camera.reproject_to_bearing(
+        fx.pose_2w.block<3, 3>(0, 0), fx.pose_2w.block<3, 1>(0, 3),
+        fx.pose_1w.block<3, 3>(0, 0).transpose() * (-fx.pose_1w.block<3, 1>(0, 3)),
+        epipole_in_2));
+    // Candidate 2: valid on-epipolar bearing with dist=25 (must be chosen without interference from 0 or 1)
+    auto kf2 = make_test_keyframe(
+        1, fx.pose_2w, &fx.camera, &fx.orb_params,
+        {0u, 0u, 25u},
+        {off_epi_bearing, epipole_in_2, fx.bearing_2});
+
+    const match::distance_thresholds thrs(50, 100);
+    {
+        match::bow_tree matcher(0.95f, false, thrs);
+        std::vector<std::pair<unsigned int, unsigned int>> matches;
+        matcher.match_for_triangulation(kf1, kf2, fx.E_12, matches, 0.01f);
+        ASSERT_EQ(matches.size(), 1u);
+        EXPECT_EQ(matches[0].first, 0u);
+        EXPECT_EQ(matches[0].second, 2u);
+    }
+    {
+        match::robust matcher(0.95f, false, thrs);
+        std::vector<std::pair<unsigned int, unsigned int>> matches;
+        matcher.match_for_triangulation(kf1, kf2, fx.E_12, matches, 0.01f);
+        ASSERT_EQ(matches.size(), 1u);
+        EXPECT_EQ(matches[0].first, 0u);
+        EXPECT_EQ(matches[0].second, 2u);
+    }
+
+    // Verify mathematical equivalence between hoisted pre-filter and check_epipolar_constraint
+    const Mat33_t E_12_T = fx.E_12.transpose();
+    const std::vector<Vec3_t> test_bearings = {
+        fx.bearing_2,
+        off_epi_bearing,
+        epipole_in_2,
+        Vec3_t(-0.5, 0.005, 5.0).normalized(),
+        Vec3_t(-0.5, 0.05, 5.0).normalized(),
+        Vec3_t(0.2, 0.002, 1.0).normalized(),
+    };
+    for (float scale : {1.0f, 1.2f, 2.0f}) {
+        const float res_thr = 0.01f;
+        const double thr_rad = static_cast<double>(res_thr) * scale;
+        const bool check_epi = (thr_rad <= M_PI / 2.0);
+        const double sin_thr = check_epi ? std::sin(thr_rad) : 1.0;
+        const Vec3_t epi_in_2 = E_12_T * fx.bearing_1;
+        for (const auto& b2 : test_bearings) {
+            const bool ref = match::check_epipolar_constraint(fx.bearing_1, b2, fx.E_12, res_thr, scale);
+            const double norm = (fx.E_12 * b2).norm();
+            const bool fast = !check_epi || (std::abs(epi_in_2.dot(b2)) < sin_thr * norm);
+            EXPECT_EQ(fast, ref) << "Mismatch for scale=" << scale << " b2=" << b2.transpose();
+        }
+    }
+}
