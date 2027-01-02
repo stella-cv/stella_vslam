@@ -275,7 +275,9 @@ void mapping_module::store_new_keyframe() {
         cur_keyfrm_->compute_bow(bow_vocab_);
     }
 
-    // Set landmarks into local_map_cleaner to exclude invalid landmarks
+    // Only enqueue landmarks newly created on cur_keyfrm_ (e.g., via stereo/RGB-D keyframe_inserter)
+    // to avoid repeatedly re-evaluating and erroneously culling existing mature/fixed-map landmarks
+    // on re-observation.
     const auto cur_lms = cur_keyfrm_->get_landmarks();
     for (unsigned int idx = 0; idx < cur_lms.size(); ++idx) {
         auto lm = cur_lms.at(idx);
@@ -283,6 +285,9 @@ void mapping_module::store_new_keyframe() {
             continue;
         }
         if (lm->will_be_erased()) {
+            continue;
+        }
+        if (lm->first_keyfrm_id_ != cur_keyfrm_->id_) {
             continue;
         }
 
