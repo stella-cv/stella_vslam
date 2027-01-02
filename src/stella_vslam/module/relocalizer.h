@@ -32,7 +32,10 @@ public:
                          const unsigned int max_num_ransac_iter = 30,
                          const unsigned int max_num_local_keyfrms = 60,
                          const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter(),
-                         const match::distance_thresholds& desc_dist_thrs = match::distance_thresholds());
+                         const match::distance_thresholds& desc_dist_thrs = match::distance_thresholds(),
+                         const bool use_idf_query = false,
+                         const float max_word_df_ratio = 0.15f,
+                         const unsigned int max_num_candidates = 10);
 
     explicit relocalizer(const std::shared_ptr<optimize::pose_optimizer>& pose_optimizer, const YAML::Node& yaml_node,
                          const match::scale_distance_filter& scale_dist_filter = match::scale_distance_filter(),
@@ -107,6 +110,13 @@ private:
     const match::scale_distance_filter scale_dist_filter_;
 
     const match::distance_thresholds desc_dist_thrs_;
+
+    //! If true, use online TF-IDF stop-word-pruned top-K query instead of raw BoW score threshold
+    const bool use_idf_query_ = false;
+    //! Maximum document frequency ratio for stop-word pruning in TF-IDF query
+    const float max_word_df_ratio_ = 0.15f;
+    //! Maximum number of top-K candidates retrieved by TF-IDF query
+    const unsigned int max_num_candidates_ = 10;
 };
 
 } // namespace module
