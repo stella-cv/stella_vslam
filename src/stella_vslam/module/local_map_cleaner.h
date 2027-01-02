@@ -30,8 +30,10 @@ public:
     /**
      * Add fresh landmark to check their redundancy
      */
-    void add_fresh_landmark(std::shared_ptr<data::landmark>& lm) {
-        fresh_landmarks_.push_back(lm);
+    void add_fresh_landmark(const std::shared_ptr<data::landmark>& lm) {
+        if (lm) {
+            fresh_landmarks_.push_back(lm);
+        }
     }
 
     /**

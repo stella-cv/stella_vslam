@@ -697,6 +697,11 @@ std::vector<std::shared_ptr<marker>> keyframe::get_markers() const {
     return markers;
 }
 
+bool keyframe::has_markers() const {
+    std::lock_guard<std::mutex> lock(mtx_observations_);
+    return !markers_.empty();
+}
+
 void keyframe::set_not_to_be_erased() {
     cannot_be_erased_ = true;
 }
@@ -705,6 +710,10 @@ void keyframe::set_to_be_erased() {
     if (!graph_node_->has_loop_edge()) {
         cannot_be_erased_ = false;
     }
+}
+
+bool keyframe::cannot_be_erased() const {
+    return cannot_be_erased_.load();
 }
 
 void keyframe::prepare_for_erasing(map_database* map_db, bow_database* bow_db) {
