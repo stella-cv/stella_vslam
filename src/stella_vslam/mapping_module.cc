@@ -318,7 +318,8 @@ void mapping_module::create_new_landmarks(std::atomic<bool>& abort_create_new_la
                 existing_ids.insert(kf->id_);
             }
         }
-        std::vector<std::pair<double, std::shared_ptr<data::keyframe>>> long_baseline_cands;
+        using cand_t = std::pair<double, std::shared_ptr<data::keyframe>>;
+        std::vector<cand_t> long_baseline_cands;
         const auto all_covs = cur_keyfrm_->graph_node_->get_covisibilities();
         for (const auto& kf : all_covs) {
             if (!kf || kf->will_be_erased() || existing_ids.count(kf->id_)) {
@@ -332,8 +333,11 @@ void mapping_module::create_new_landmarks(std::atomic<bool>& abort_create_new_la
         if (!long_baseline_cands.empty()) {
             const size_t k = std::min<size_t>(num_long_baseline_covisibilities_, long_baseline_cands.size());
             std::partial_sort(long_baseline_cands.begin(), long_baseline_cands.begin() + k, long_baseline_cands.end(),
-                              [](const auto& a, const auto& b) {
-                                  return a.first > b.first;
+                              [](const cand_t& a, const cand_t& b) {
+                                  if (a.first != b.first) {
+                                      return a.first > b.first;
+                                  }
+                                  return a.second->id_ < b.second->id_;
                               });
             const size_t insert_pos = std::min<size_t>(1, cur_covisibilities.size());
             for (size_t j = 0; j < k; ++j) {
