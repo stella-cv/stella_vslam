@@ -93,6 +93,11 @@ public:
      */
     void set_loop_correct_keyframe_id(const unsigned int loop_correct_keyfrm_id);
 
+    /**
+     * Reset internal detection buffers, cooldown state, and cached references
+     */
+    void reset();
+
 private:
     /**
      * called by detect_loop_candidates

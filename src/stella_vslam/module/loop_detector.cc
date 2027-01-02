@@ -77,8 +77,10 @@ void loop_detector::add_loop_candidate(const std::shared_ptr<data::keyframe>& ke
 
 bool loop_detector::detect_loop_candidates_impl() {
     // if the loop detector is disabled or the loop has been corrected recently,
-    // cannot perfrom the loop correction
-    if (!loop_detector_is_enabled_ || cur_keyfrm_->id_ < prev_loop_correct_keyfrm_id_ + 10) {
+    // cannot perform the loop correction
+    if (!loop_detector_is_enabled_
+        || cur_keyfrm_->id_ < prev_loop_correct_keyfrm_id_
+        || (cur_keyfrm_->id_ - prev_loop_correct_keyfrm_id_) < 10) {
         return false;
     }
 
@@ -632,6 +634,17 @@ std::vector<std::shared_ptr<data::landmark>> loop_detector::current_matched_land
 
 void loop_detector::set_loop_correct_keyframe_id(const unsigned int loop_correct_keyfrm_id) {
     prev_loop_correct_keyfrm_id_ = loop_correct_keyfrm_id;
+    cont_detected_keyfrm_sets_.clear();
+}
+
+void loop_detector::reset() {
+    prev_loop_correct_keyfrm_id_ = 0;
+    cont_detected_keyfrm_sets_.clear();
+    loop_candidates_to_validate_.clear();
+    cur_keyfrm_.reset();
+    selected_candidate_.reset();
+    curr_match_lms_observed_in_cand_.clear();
+    curr_match_lms_observed_in_cand_covis_.clear();
 }
 
 } // namespace module
