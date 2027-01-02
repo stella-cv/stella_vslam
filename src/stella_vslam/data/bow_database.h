@@ -54,6 +54,26 @@ public:
                                                              const float num_common_words_thr_ratio = 0.8f,
                                                              const std::set<std::shared_ptr<keyframe>>& keyfrms_to_reject = {});
 
+    /**
+     * Acquire top-K keyframes using online TF-IDF weighting with optional stop-word pruning.
+     *
+     * Adapts word weights to the current map's keyframe distribution, benefiting both
+     * uniform-weight and statically IDF-weighted vocabularies by suppressing map-specific
+     * recurring background words.
+     * Uses an unnormalized online TF-IDF inner product with smooth IDF = log((N + 1) / df)
+     * so words present in all keyframes (df == N, including N == 1) remain strictly positive.
+     *
+     * @param bow_vec Query BoW vector
+     * @param top_k Maximum number of candidates to return (descending score, ascending ID tie-break)
+     * @param max_word_df_ratio Words appearing in more than this fraction of KFs are skipped
+     *        when N >= 20 (floor of 20 KFs). Values <= 0 or >= 1 disable stop-word pruning.
+     * @param keyfrms_to_reject Keyframes excluded from results
+     */
+    std::vector<std::shared_ptr<keyframe>> acquire_keyframes_tfidf(const bow_vector& bow_vec,
+                                                                   const unsigned int top_k = 5,
+                                                                   const float max_word_df_ratio = 0.15f,
+                                                                   const std::set<std::shared_ptr<keyframe>>& keyfrms_to_reject = {}) const;
+
 protected:
     /**
      * Initialize temporary variables
@@ -89,8 +109,10 @@ protected:
 
     //! mutex to access BoW database
     mutable std::mutex mtx_;
-    //! BoW database
-    std::unordered_map<unsigned int, std::list<std::shared_ptr<keyframe>>> keyfrms_in_node_;
+    //! BoW database: node ID -> list of (keyframe, word weight)
+    std::unordered_map<unsigned int, std::list<std::pair<std::shared_ptr<keyframe>, float>>> keyfrms_in_node_;
+    //! Registered keyframe IDs for idempotent add/erase
+    std::unordered_set<unsigned int> registered_keyfrm_ids_;
 
     //-----------------------------------------
     // BoW vocabulary
