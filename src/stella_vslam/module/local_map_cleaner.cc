@@ -25,6 +25,7 @@ unsigned int local_map_cleaner::remove_invalid_landmarks(const unsigned int cur_
                             Invalid,
                             NotClear };
 
+    const unsigned int fixed_kf_thr = map_db_ ? map_db_->get_fixed_keyframe_id_threshold() : 0;
     unsigned int num_removed = 0;
     auto iter = fresh_landmarks_.begin();
     while (iter != fresh_landmarks_.end()) {
@@ -32,9 +33,13 @@ unsigned int local_map_cleaner::remove_invalid_landmarks(const unsigned int cur_
 
         // decide the state of lms the buffer
         auto lm_state = lm_state_t::NotClear;
-        if (lm->will_be_erased()) {
-            // in case `lm` will be erased
+        if (!lm || lm->will_be_erased()) {
+            // in case `lm` is null or will be erased
             // remove `lm` from the buffer
+            lm_state = lm_state_t::Valid;
+        }
+        else if (fixed_kf_thr > 0 && lm->first_keyfrm_id_ < fixed_kf_thr) {
+            // protect landmarks belonging to the fixed base map
             lm_state = lm_state_t::Valid;
         }
         else if (lm->get_observed_ratio() < observed_ratio_thr_) {
@@ -42,7 +47,8 @@ unsigned int local_map_cleaner::remove_invalid_landmarks(const unsigned int cur_
             // remove `lm` from the buffer and the database
             lm_state = lm_state_t::Invalid;
         }
-        else if (num_reliable_keyfrms_ + lm->first_keyfrm_id_ < cur_keyfrm_id) {
+        else if (lm->first_keyfrm_id_ < cur_keyfrm_id
+                 && num_reliable_keyfrms_ < (cur_keyfrm_id - lm->first_keyfrm_id_)) {
             // if the number of the observers of `lm` is sufficient after some keyframes were inserted
             // remove `lm` from the buffer
             lm_state = lm_state_t::Valid;
@@ -67,11 +73,12 @@ unsigned int local_map_cleaner::remove_invalid_landmarks(const unsigned int cur_
 }
 
 unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr<data::keyframe>& cur_keyfrm) const {
-    if (redundant_obs_ratio_thr_ < 0.0 || top_n_covisibilities_to_search_ <= 0) {
+    if (!cur_keyfrm || redundant_obs_ratio_thr_ < 0.0 || top_n_covisibilities_to_search_ <= 0) {
         return 0;
     }
 
     std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+    const unsigned int fixed_kf_thr = map_db_ ? map_db_->get_fixed_keyframe_id_threshold() : 0;
     // window size not to remove
     constexpr unsigned int window_size_not_to_remove = 2;
     // if the redundancy ratio of observations is larger than this threshold,
@@ -80,13 +87,22 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
     // check redundancy for each of the covisibilities
     const auto cur_covisibilities = cur_keyfrm->graph_node_->get_top_n_covisibilities(top_n_covisibilities_to_search_);
     for (const auto& covisibility : cur_covisibilities) {
-        // cannot remove the root node
-        if (covisibility->graph_node_->is_spanning_root()) {
+        if (!covisibility || covisibility->will_be_erased()) {
             continue;
         }
-        // cannot remove the recent keyframe(s)
+        // cannot remove the root node, locked (e.g., loop-edge) keyframes, or marker-observing keyframes
+        if (covisibility->graph_node_->is_spanning_root()
+            || covisibility->cannot_be_erased()
+            || covisibility->has_markers()) {
+            continue;
+        }
+        // cannot remove keyframes belonging to the fixed base map
+        if (fixed_kf_thr > 0 && covisibility->id_ < fixed_kf_thr) {
+            continue;
+        }
+        // cannot remove the recent keyframe(s) (overflow-safe)
         if (covisibility->id_ <= cur_keyfrm->id_
-            && cur_keyfrm->id_ <= covisibility->id_ + window_size_not_to_remove) {
+            && (cur_keyfrm->id_ - covisibility->id_) <= window_size_not_to_remove) {
             continue;
         }
 
@@ -95,6 +111,10 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
         unsigned int num_redundant_obs = 0;
         unsigned int num_valid_obs = 0;
         count_redundant_observations(covisibility, num_valid_obs, num_redundant_obs);
+
+        if (num_valid_obs == 0) {
+            continue;
+        }
 
         // if the redundant observation ratio of `covisibility` is larger than the threshold, it will be removed
         if (redundant_obs_ratio_thr_ <= static_cast<float>(num_redundant_obs) / num_valid_obs) {
@@ -132,6 +152,9 @@ void local_map_cleaner::count_redundant_observations(const std::shared_ptr<data:
 
     num_valid_obs = 0;
     num_redundant_obs = 0;
+    if (!keyfrm) {
+        return;
+    }
 
     const auto landmarks = keyfrm->get_landmarks();
     for (unsigned int idx = 0; idx < landmarks.size(); ++idx) {
@@ -171,7 +194,7 @@ void local_map_cleaner::count_redundant_observations(const std::shared_ptr<data:
 
         for (const auto& obs : observations) {
             const auto ngh_keyfrm = obs.first.lock();
-            if (*ngh_keyfrm == *keyfrm) {
+            if (!ngh_keyfrm || ngh_keyfrm->will_be_erased() || *ngh_keyfrm == *keyfrm) {
                 continue;
             }
 

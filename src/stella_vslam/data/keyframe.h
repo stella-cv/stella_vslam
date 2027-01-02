@@ -228,6 +228,11 @@ public:
      */
     std::vector<std::shared_ptr<marker>> get_markers() const;
 
+    /**
+     * Whether this keyframe observes any markers
+     */
+    bool has_markers() const;
+
     //-----------------------------------------
     // flags
 
@@ -240,6 +245,11 @@ public:
      * Set this keyframe as erasable
      */
     void set_to_be_erased();
+
+    /**
+     * Whether this keyframe is marked as non-erasable
+     */
+    bool cannot_be_erased() const;
 
     /**
      * Erase this keyframe
