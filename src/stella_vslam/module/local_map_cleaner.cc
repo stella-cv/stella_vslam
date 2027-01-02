@@ -4,9 +4,11 @@
 #include "stella_vslam/module/local_map_cleaner.h"
 #include "stella_vslam/util/diagnostic_counters.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <spdlog/spdlog.h>
+#include <vector>
 
 namespace stella_vslam {
 namespace module {
@@ -173,6 +175,44 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
     for (const auto& covisibility : cur_covisibilities) {
         if (erase_if_redundant(covisibility, cur_keyfrm->id_, true, fixed_kf_thr)) {
             ++num_removed;
+        }
+    }
+
+    if (num_removed > 0) {
+        util::diagnostic_counters::instance().cleaner_redundant_kfs_erased.fetch_add(num_removed, std::memory_order_relaxed);
+    }
+
+    return num_removed;
+}
+
+unsigned int local_map_cleaner::remove_redundant_keyframes_global(unsigned int cur_keyfrm_id,
+                                                                  bool protect_recent_window,
+                                                                  unsigned int max_to_remove) const {
+    if (!map_db_ || redundant_obs_ratio_thr_ < 0.0) {
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock(data::map_database::mtx_database_);
+    const unsigned int fixed_kf_thr = map_db_->get_fixed_keyframe_id_threshold();
+    auto all_keyfrms = map_db_->get_all_keyframes();
+    std::sort(all_keyfrms.begin(), all_keyfrms.end(),
+              [](const std::shared_ptr<data::keyframe>& a, const std::shared_ptr<data::keyframe>& b) {
+                  if (!a || !b) {
+                      return static_cast<bool>(a);
+                  }
+                  return a->id_ < b->id_;
+              });
+
+    unsigned int num_removed = 0;
+    for (const auto& kf : all_keyfrms) {
+        if (!kf || kf->will_be_erased()) {
+            continue;
+        }
+        if (erase_if_redundant(kf, cur_keyfrm_id, protect_recent_window, fixed_kf_thr)) {
+            ++num_removed;
+            if (max_to_remove > 0 && num_removed >= max_to_remove) {
+                break;
+            }
         }
     }
 

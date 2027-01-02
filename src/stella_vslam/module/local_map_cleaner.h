@@ -54,6 +54,22 @@ public:
     unsigned int remove_redundant_keyframes(const std::shared_ptr<data::keyframe>& cur_keyfrm) const;
 
     /**
+     * Scan all keyframes in ascending ID order and remove redundant ones
+     * (including past keyframes outside top_n_covisibilities_to_search_).
+     *
+     * NOTE: Holds map_database::mtx_database_ for the full scan and any landmark
+     * descriptor/normal recomputations during keyframe erasure; intended for offline
+     * or paused-mapper passes (e.g., refine_map) rather than tight online loops.
+     *
+     * @param cur_keyfrm_id Current keyframe ID (used when protect_recent_window is true)
+     * @param protect_recent_window If true, protect keyframes within recent window of cur_keyfrm_id
+     * @param max_to_remove Maximum number of keyframes to remove (0 means unlimited)
+     */
+    unsigned int remove_redundant_keyframes_global(unsigned int cur_keyfrm_id = 0,
+                                                   bool protect_recent_window = false,
+                                                   unsigned int max_to_remove = 0) const;
+
+    /**
      * Count the valid and the redundant observations in the specified keyframe
      */
     void count_redundant_observations(const std::shared_ptr<data::keyframe>& keyfrm, unsigned int& num_valid_obs, unsigned int& num_redundant_obs) const;

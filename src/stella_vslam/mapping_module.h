@@ -103,6 +103,9 @@ public:
     //! (NOTE: this function does not wait for abort)
     void abort_local_BA();
 
+    //! Run a global redundant-keyframe culling pass over all keyframes in the map
+    unsigned int remove_redundant_keyframes_global() const;
+
 private:
     //-----------------------------------------
     // main process
