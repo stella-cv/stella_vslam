@@ -4,6 +4,8 @@
 #include <list>
 #include <memory>
 
+#include <yaml-cpp/yaml.h>
+
 namespace stella_vslam {
 
 namespace data {

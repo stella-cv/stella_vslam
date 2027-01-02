@@ -4,6 +4,8 @@
 #include "stella_vslam/module/local_map_cleaner.h"
 #include "stella_vslam/util/diagnostic_counters.h"
 
+#include <mutex>
+
 namespace stella_vslam {
 namespace module {
 
@@ -39,7 +41,8 @@ unsigned int local_map_cleaner::remove_invalid_landmarks(const unsigned int cur_
             lm_state = lm_state_t::Valid;
         }
         else if (fixed_kf_thr > 0 && lm->first_keyfrm_id_ < fixed_kf_thr) {
-            // protect landmarks belonging to the fixed base map
+            // Protect landmarks created in the fixed base map: set_fixed_keyframe_id_threshold()
+            // assigns next_keyframe_id_, so base-map IDs occupy the half-open range [0, fixed_kf_thr).
             lm_state = lm_state_t::Valid;
         }
         else if (lm->get_observed_ratio() < observed_ratio_thr_) {
@@ -96,7 +99,8 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
             || covisibility->has_markers()) {
             continue;
         }
-        // cannot remove keyframes belonging to the fixed base map
+        // Protect keyframes in the fixed base map: half-open range [0, fixed_kf_thr)
+        // since set_fixed_keyframe_id_threshold() assigns next_keyframe_id_.
         if (fixed_kf_thr > 0 && covisibility->id_ < fixed_kf_thr) {
             continue;
         }
@@ -118,23 +122,12 @@ unsigned int local_map_cleaner::remove_redundant_keyframes(const std::shared_ptr
 
         // if the redundant observation ratio of `covisibility` is larger than the threshold, it will be removed
         if (redundant_obs_ratio_thr_ <= static_cast<float>(num_redundant_obs) / num_valid_obs) {
-            ++num_removed;
-            const auto cur_landmarks = covisibility->get_landmarks();
+            // prepare_for_erasing() updates descriptor and prediction parameters for surviving landmarks.
             covisibility->prepare_for_erasing(map_db_, bow_db_);
-            for (const auto& lm : cur_landmarks) {
-                if (!lm) {
-                    continue;
-                }
-                if (lm->will_be_erased()) {
-                    continue;
-                }
-                if (!lm->has_representative_descriptor()) {
-                    lm->compute_descriptor();
-                }
-                if (!lm->has_valid_prediction_parameters()) {
-                    lm->update_mean_normal_and_obs_scale_variance();
-                }
+            if (!covisibility->will_be_erased()) {
+                continue;
             }
+            ++num_removed;
         }
     }
 
